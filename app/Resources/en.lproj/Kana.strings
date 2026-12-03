@@ -246,3 +246,39 @@
 /* Credit line under the footer and at the end of Setup. %@ is the drawn ZAG wordmark. */
 "powered by %@" = "powered by %@";
 "Made by ZAG. Opens withzag.com." = "Made by ZAG. Opens withzag.com.";
+
+/* Room mode: the Online / In person switch, In person devices, talk bar and Setup (docs/superpowers/specs/2026-11-19-room-mode.md). */
+"Online" = "Online";
+"In person" = "In person";
+"Stop to switch" = "Stop to switch";
+"In person: the room microphone, your earphones and the room speaker. Click for Online." = "In person: the room microphone, your earphones and the room speaker. Click for Online.";
+"Online: Meet or Zoom through BlackHole. Click for In person." = "Online: Meet or Zoom through BlackHole. Click for In person.";
+"Mode" = "Mode";
+"Earphones and room speaker are both \"%@\": the room would hear your English. Pick your earphones." = "Earphones and room speaker are both \"%@\": the room would hear your English. Pick your earphones.";
+"Hold %@ to speak to the room" = "Hold %@ to speak to the room";
+"Press %@ to speak to the room" = "Press %@ to speak to the room";
+"Listening pauses while your Japanese plays" = "Listening pauses while your Japanese plays";
+"Listening pauses while your translation plays" = "Listening pauses while your translation plays";
+"Listening" = "Listening";
+"Speaking" = "Speaking";
+"Settling…" = "Settling…";
+"Your translation is still playing to the room; listening resumes after it." = "Your translation is still playing to the room; listening resumes after it.";
+"Room microphone" = "Room microphone";
+"Your earphones" = "Your earphones";
+"Room speaker" = "Room speaker";
+"Mac's microphone" = "Mac's microphone";
+"Mac's speakers" = "Mac's speakers";
+"%@ (the room speaker)" = "%@ (the room speaker)";
+"The room hears" = "The room hears";
+"The room hears · business keigo" = "The room hears · business keigo";
+"↓ from the room" = "↓ from the room";
+"From the room" = "From the room";
+"Not needed in person" = "Not needed in person";
+"BlackHole carries a meeting app's audio. In person, kana uses the room microphone and speaker directly." = "BlackHole carries a meeting app's audio. In person, kana uses the room microphone and speaker directly.";
+
+/* Translation check and meeting-devices warning (docs/superpowers/specs/2026-11-30-translation-check-and-meet-devices.md). */
+"Source says %@ (%@)" = "Source says %@ (%@)";
+"Source is negative" = "Source is negative";
+"Source is affirmative" = "Source is affirmative";
+"kana checked the numbers and negatives in this row against what was heard. The audio was not changed." = "kana checked the numbers and negatives in this row against what was heard. The audio was not changed.";
+"The meeting's %@ is reaching your microphone, not kana's capture. In the meeting app set Microphone to \"%@\" and Speakers to \"%@\"." = "The meeting's %@ is reaching your microphone, not kana's capture. In the meeting app set Microphone to \"%@\" and Speakers to \"%@\".";

@@ -252,6 +252,164 @@ enum MiniBarRender {
                                       dst: "来月から新しい価格表を使いますが、既存のお客様には三月末まで今の価格を適用する予定です。")
 }
 
+/// `kana --render-mode <dir>`: the Online / In person switch (docs/superpowers/specs/
+/// 2026-11-19-room-mode.md), drawn offscreen like IntroRender: the panel Online, In person, one
+/// frame halfway through the switch, the mini bar In person, and (for checking, not in docs)
+/// a live In person panel and Setup In person. Files are mode-*.png, with a -ja suffix under
+/// `--lang ja`. The mode is set without saving it, and the panel's device choices come from a
+/// scratch defaults domain, so the stills never show this Mac's devices or change its settings.
+@MainActor
+enum ModeRender {
+    static func run(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        EngineProcess.previewMode = true
+        Prefs.ephemeral = true
+        let prefs = Prefs.shared
+        let saved = prefs.mode
+        defer { prefs.mode = saved }
+        let suite = "kana-render-mode"
+        let store = UserDefaults(suiteName: suite) ?? .standard
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+        let actions = AppActions(prefs: prefs)
+        let hotkey = Hotkey(prefs: prefs, isTalking: { false }, setTalk: { _ in })
+        let sfx = L10n.isJapanese ? "-ja" : ""
+        let rows = L10n.isJapanese ? MiniBarRender.jaRows : IntroRender.demoRows
+
+        func panel(_ engine: EngineProcess, p: Double) -> some View {
+            PanelView()
+                .environmentObject(engine)
+                .environmentObject(hotkey)
+                .environmentObject(prefs)
+                .environmentObject(actions)
+                .environment(\.kanaModeProgress, p)
+                .defaultAppStorage(store)
+        }
+        func write(_ img: CGImage?, _ name: String) {
+            guard let img else { return }
+            IntroRender.write(img, dir.appendingPathComponent("\(name)\(sfx).png"))
+            // The header strip on its own, for checking alignment at full resolution.
+            if name.hasPrefix("mode-") && !name.contains("minibar") && !name.contains("setup"),
+               let strip = img.cropping(to: CGRect(x: 0, y: 0, width: img.width, height: Int(60 * IntroRender.scale))) {
+                IntroRender.write(strip, dir.appendingPathComponent("check-header-\(name.dropFirst(5))\(sfx).png"))
+            }
+        }
+
+        let idle = EngineProcess(prefs: prefs)
+        idle.loadPreview(rows: [], running: false, live: false)
+        // The transition frame: Online → In person, 40 % of the way (the panel below has
+        // already swapped; the knob is mid-turn and the outgoing label is still fading).
+        for (name, p) in [("mode-online", 0.0), ("mode-transition", 0.4), ("mode-inperson", 1.0)] {
+            prefs.mode = p > 0 ? "room" : "meeting"
+            write(IntroRender.image(panel(idle, p: p), size: PanelView.size), name)
+        }
+
+        prefs.mode = "room"
+        let live = EngineProcess(prefs: prefs)
+        live.loadPreview(rows: rows, running: true, live: true, roomState: "listening")
+        write(IntroRender.image(panel(live, p: 1), size: PanelView.size), "mode-inperson-live")
+        let speaking = EngineProcess(prefs: prefs)
+        speaking.loadPreview(rows: rows, running: true, live: true, talking: true, roomState: "speaking")
+        write(IntroRender.image(panel(speaking, p: 1), size: PanelView.size), "mode-inperson-speaking")
+
+        let size = MiniBarController.size
+        let hover = BarHover()
+        let bar = MiniBarView(onExpand: {}, onClose: {})
+            .environmentObject(live).environmentObject(hover).environmentObject(prefs)
+            .environment(\.kanaModeProgress, 1)
+        if let img = IntroRender.image(bar, size: size) {
+            write(IntroRender.onCanvas(img, canvas: CGSize(width: size.width + 40, height: size.height + 40),
+                                       at: CGPoint(x: 20, y: 20)), "mode-minibar-inperson")
+        }
+
+        let model = SetupModel()
+        model.loadPreview(devices: [], key: .keychain, mic: .authorized, install: .idle)
+        let setup = SetupView(model: model) {}
+            .environmentObject(hotkey)
+            .environmentObject(idle)
+            .environmentObject(actions)
+            .environmentObject(prefs)
+            .padding(20)
+            .frame(width: PanelView.size.width, height: PanelView.size.height, alignment: .top)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Theme.bg))
+            .foregroundStyle(Theme.text)
+            .font(Theme.ui(13))
+        write(IntroRender.image(setup, size: PanelView.size), "mode-setup-inperson")
+        print("rendered to \(dir.path)")
+    }
+}
+
+/// `kana --render-check <dir>`: the translation check and the meeting-devices warning
+/// (docs/superpowers/specs/2026-11-30-translation-check-and-meet-devices.md), drawn offscreen like
+/// ModeRender: check-note.png (a live panel whose transcript holds a magnitude note and a
+/// negation note) and meet-devices.png (a live panel with the warning card), -ja under
+/// `--lang ja`. Online is set without saving it, the panel's choices come from a scratch defaults
+/// domain, and the warning names fake devices, so the stills never show this Mac's devices.
+@MainActor
+enum CheckRender {
+    static func run(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        EngineProcess.previewMode = true
+        Prefs.ephemeral = true
+        let prefs = Prefs.shared
+        let saved = prefs.mode
+        defer { prefs.mode = saved }
+        prefs.mode = "meeting"
+        let suite = "kana-render-check"
+        let store = UserDefaults(suiteName: suite) ?? .standard
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+        let actions = AppActions(prefs: prefs)
+        let hotkey = Hotkey(prefs: prefs, isTalking: { false }, setTalk: { _ in })
+        let ja = L10n.isJapanese
+        let sfx = ja ? "-ja" : ""
+
+        func panel(_ engine: EngineProcess) -> some View {
+            PanelView()
+                .environmentObject(engine)
+                .environmentObject(hotkey)
+                .environmentObject(prefs)
+                .environmentObject(actions)
+                .environment(\.kanaModeProgress, 0)
+                .defaultAppStorage(store)
+        }
+        func write(_ img: CGImage?, _ name: String) {
+            guard let img else { return }
+            IntroRender.write(img, dir.appendingPathComponent("\(name)\(sfx).png"))
+        }
+
+        let base = ja ? MiniBarRender.jaRows : IntroRender.demoRows
+        let checked = Array(base.prefix(2)) + (ja ? jaCheckRows : checkRows)
+        let notes = EngineProcess(prefs: prefs)
+        notes.loadPreview(rows: checked, running: true, live: true)
+        write(IntroRender.image(panel(notes), size: PanelView.size), "check-note")
+
+        let warned = EngineProcess(prefs: prefs)
+        warned.loadPreview(rows: base, running: true, live: true, warning: fakeWarning)
+        write(IntroRender.image(panel(warned), size: PanelView.size), "meet-devices")
+        print("rendered to \(dir.path)")
+    }
+
+    /// Hearing Japanese: a hundred-fold slip on 億 and a negative that came out affirmative.
+    static let checkRows: [TranscriptRow] = [
+        TranscriptRow(dir: .inbound, src: "来年の売上は3億円を見込んでいます。", dst: "We expect sales of 3 million yen next year.",
+                      check: RowCheck(kind: "magnitude", src: "3億円", expect: "300,000,000")),
+        TranscriptRow(dir: .inbound, src: "金曜日の打ち合わせには参加できません。", dst: "I can join the meeting on Friday.",
+                      check: RowCheck(kind: "negation", src: "参加できません", expect: "negative")),
+    ]
+    /// Hearing English (Japanese UI): the same two slips the other way round.
+    static let jaCheckRows: [TranscriptRow] = [
+        TranscriptRow(dir: .inbound, src: "We expect sales of three hundred million yen next year.", dst: "来年の売上は300万円を見込んでいます。",
+                      check: RowCheck(kind: "magnitude", src: "three hundred million yen", expect: "3億")),
+        TranscriptRow(dir: .inbound, src: "I can't join the meeting on Friday.", dst: "金曜日の打ち合わせに参加できます。",
+                      check: RowCheck(kind: "negation", src: "can't join", expect: "negative")),
+    ]
+    /// Device names are test data, never this Mac's.
+    static let fakeWarning = EngineWarning(kind: "meet_devices", text: "", lang: "ja",
+                                           meetMic: "Fake Meet mic", meetSpk: "Fake Meet speaker",
+                                           inboundSilent: true)
+}
+
 /// `kana --render-setup <dir>`: the Setup page in its first-launch states, drawn offscreen like
 /// IntroRender (no window). Device, key and permission states are stubbed; Accessibility shows
 /// this process's real state. `--lang ja` (or KANA_LANG=ja) renders the Japanese UI.

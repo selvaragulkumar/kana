@@ -95,6 +95,7 @@ struct MiniBarView: View {
     @EnvironmentObject private var engine: EngineProcess
     @EnvironmentObject private var hover: BarHover
     @EnvironmentObject private var prefs: Prefs
+    @Environment(\.kanaModeProgress) private var fixedModeProgress
     var onExpand: () -> Void
     var onClose: () -> Void
 
@@ -104,6 +105,7 @@ struct MiniBarView: View {
                 if engine.running { engine.stop() } else { engine.startWithSavedPrefs() }
             } label: {
                 KanaMark(state: markState, size: 32)
+                    .modeFlip(fixedModeProgress ?? (prefs.isRoom ? 1 : 0))   // In person: the flipped mark
                     .modifier(Breathe(active: breathing))
                     .contentShape(Rectangle())
             }

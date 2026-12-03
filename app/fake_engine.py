@@ -15,9 +15,21 @@ Speaks the engine's --json protocol (docs/superpowers/specs/2026-11-12-menubar-a
          (or --save-dir) unless --no-save is given.
   --provider openai: usage is priced per minute of audio sent and marked est (no token counts),
          as the real engine does for gpt-realtime-translate; --register business is then fatal.
+  --mode room [--room-mic X --spk Y --room-spk Z]: In person (docs/superpowers/specs/2026-11-19-room-mode.md).
+         ready carries "mode": "room" with the room microphone as both sources, the earphones as
+         in.sink and the room speaker as out.sink; a room event "listening" right after ready,
+         "speaking" on talk on, "settling" for 1.5 s after talk off, then "listening". Earphones
+         equal to the room speaker, or --passthrough with --mode room, are fatal as in the real
+         engine. Without --mode (or with --mode meeting) the output is unchanged.
   fake_engine.py --json --passthrough [--mic X --spk Y]
       -> ready with "mode": "passthrough", then nothing until {"cmd":"quit"} or EOF, then bye.
          A --spk naming a BlackHole device is a fatal error, as in the real engine.
+  Translation check (docs/superpowers/specs/2026-11-30-translation-check-and-meet-devices.md):
+         in meeting mode the inbound script also has a row with a hundred-fold error and a row
+         whose negative came out affirmative, each followed by a check event (magnitude,
+         negation). Room mode does not get these rows (its output is unchanged).
+  FAKE_ENGINE_WARN=meet_devices emits the meeting-devices warn event 3 s after ready (meeting
+         mode only, fake device names).
   FAKE_ENGINE_FATAL=1 makes it exit with a fatal error after ~6 s.
 Stdlib only.
 """
@@ -31,6 +43,39 @@ import time
 
 lock = threading.Lock()
 state = {"talk": False, "quit": False}
+ROOM_SETTLE_S = 1.5
+room = {"on": False, "state": None, "timer": None}
+
+
+def room_state(new):
+    """Emits a room event when the In person routing changes (room mode only)."""
+    if room["on"] and new != room["state"]:
+        room["state"] = new
+        emit("room", state=new)
+
+
+def room_talk(on):
+    """talk on: speaking at once; talk off: settling for ROOM_SETTLE_S, then listening.
+    Talk on during settling resumes speaking immediately."""
+    if not room["on"]:
+        return
+    if room["timer"]:
+        room["timer"].cancel()
+        room["timer"] = None
+    if on:
+        room_state("speaking")
+        return
+    room_state("settling")
+
+    def done():
+        with lock:
+            room["timer"] = None
+        if not state["talk"]:
+            room_state("listening")
+    t = threading.Timer(ROOM_SETTLE_S, done)
+    t.daemon = True
+    room["timer"] = t
+    t.start()
 
 
 def emit(ev, **fields):
@@ -55,8 +100,11 @@ def stdin_loop():
             emit("error", fatal=False, text=f"bad command: {line.strip()!r}")
             continue
         if cmd.get("cmd") == "talk":
+            was = state["talk"]
             state["talk"] = bool(cmd.get("on"))
             emit("talk", on=state["talk"])
+            if state["talk"] != was:
+                room_talk(state["talk"])
         elif cmd.get("cmd") == "quit":
             state["quit"] = True
             return
@@ -102,6 +150,14 @@ INBOUND = [
     # English from the room coming back on the meeting audio: an echo row, not played
     ("Sorry, could you share the screen again?", "Sorry, could you share the screen again?"),
 ]
+# Meeting mode only, after INBOUND: rows the translation check reports. The fourth field is the
+# check event's fields (kind, src, dst, expect), sent once the row is complete.
+CHECKED = [
+    ("来年の売上は3億円を見込んでいます。", "We expect sales of 3 million yen next year.",
+     {"kind": "magnitude", "src": "3億円", "dst": "3 million yen", "expect": "300,000,000"}),
+    ("金曜日の打ち合わせには参加できません。", "I can join the meeting on Friday.",
+     {"kind": "negation", "src": "参加できません", "dst": "", "expect": "negative"}),
+]
 OUTBOUND = [
     ("Yes, I can hear you clearly.", "はい、よく聞こえます。"),
     ("Tuesday works for me.", "火曜日で大丈夫です。"),
@@ -110,13 +166,35 @@ OUTBOUND = [
 ]
 
 
+LANG_NAMES = {"en": "English", "ja": "Japanese", "zh": "Chinese", "ko": "Korean", "hi": "Hindi",
+              "es": "Spanish", "fr": "French", "de": "German", "pt": "Portuguese"}
+
+
 def main():
     if "--list-devices" in sys.argv:
         emit_devices()
         return 0
 
+    mode = arg("--mode", "meeting")
+    if mode not in ("meeting", "room"):
+        text = f"--mode must be meeting or room, not {mode!r}"
+        print(text, file=sys.stderr)
+        emit("error", fatal=True, text=text)
+        return 2
     if "--passthrough" in sys.argv:
+        if mode == "room":
+            text = "pass-through needs a meeting app"
+            print(text, file=sys.stderr)
+            emit("error", fatal=True, text=text)
+            return 2
         return passthrough()
+    if mode == "room":
+        earphones, speaker = arg("--spk", "Fake Speaker 2"), arg("--room-spk", "Fake Speaker 1")
+        if earphones.lower() == speaker.lower():
+            text = f'Earphones and room speaker are both "{earphones}": the room would hear your English; pick earphones'
+            print(text, file=sys.stderr)
+            emit("error", fatal=True, text=text)
+            return 2
 
     in_lang, out_lang = arg("--in", "en"), arg("--out", "ja")
     only = arg("--only", None)
@@ -128,9 +206,15 @@ def main():
         return 2
     threading.Thread(target=stdin_loop, daemon=True).start()
     time.sleep(0.5)
-    emit("ready",
-         **{"in": {"src": "Fake Meet capture", "sink": arg("--spk", "Fake Speaker 1")},
-            "out": {"src": arg("--mic", "Fake Mic 1"), "sink": "Fake Meet mic"}},
+    if mode == "room":
+        room_mic = arg("--room-mic", "Fake Mic 1")
+        devices = {"in": {"src": room_mic, "sink": arg("--spk", "Fake Speaker 2")},
+                   "out": {"src": room_mic, "sink": arg("--room-spk", "Fake Speaker 1")}}
+    else:
+        devices = {"in": {"src": "Fake Meet capture", "sink": arg("--spk", "Fake Speaker 1")},
+                   "out": {"src": arg("--mic", "Fake Mic 1"), "sink": "Fake Meet mic"}}
+    extra = {"mode": mode}  # the real engine always sends it (meeting | room)
+    emit("ready", **extra, **devices,
          model="fake", register=arg("--register", "default"),
          in_model="fake" if only in (None, "in") else None,
          out_model="fake" if only in (None, "out") else None,
@@ -146,6 +230,9 @@ def main():
             f.write(f"# kana (fake engine) {stamp}\n\n| | Heard | Translation |\n|---|---|---|\n")
         open(srt, "w").close()
         emit("saved", md=md, srt=srt)
+    if mode == "room":
+        room["on"] = True
+        room_state("speaking" if state["talk"] else "listening")
     emit("talk", on=False)
     emit("session", dir="in", state="connected", detail="")
     emit("session", dir="out", state="connected", detail="")
@@ -159,10 +246,12 @@ def main():
 
     rows = {"in": 0, "out": 0}
 
-    def utterance(d, src, dst, onset_ms):
+    def utterance(d, src, dst, onset_ms, check=None):
         rows[d] += 1  # the real engine pairs chunks as they stream and names the row (kana/pairing.py)
         echo = d == "in" and src.isascii()  # already the language you hear (--voice-own-language off)
         stream_row(emit, d, rows[d], src, dst, echo=echo)
+        if check:  # the real engine checks a row once the pairer has sealed it
+            emit("check", dir=d, row=rows[d], **check)
         if dst is None:  # the model said nothing (speech already in the target language)
             emit("untranslated", dir=d, row=rows[d])
             emit("latency", dir=d, onset_to_audio_ms=None, src_final_to_dst_final_ms=None)
@@ -179,6 +268,9 @@ def main():
                 f.write(f"{srt_n[0]}\n00:00:{srt_n[0]:02d},000 --> 00:00:{srt_n[0] + 1:02d},000\n{dst}\n\n")
     tick, i_in, i_out = 0, 0, 0
     fatal_at = 6 if os.environ.get("FAKE_ENGINE_FATAL") else None
+    warn_at = 3 if os.environ.get("FAKE_ENGINE_WARN") == "meet_devices" and mode == "meeting" else None
+    inbound = INBOUND if mode == "room" else INBOUND + [(s, d) for s, d, _ in CHECKED]
+    checks = {} if mode == "room" else {len(INBOUND) + k: c for k, (_, _, c) in enumerate(CHECKED)}
     while not state["quit"]:
         time.sleep(1)
         tick += 1
@@ -191,10 +283,11 @@ def main():
             sent["out"] += 1.0
         else:
             gated["out"] += 1.0
-        if tick % 4 == 0:
-            src, dst = INBOUND[i_in % len(INBOUND)]
+        if tick % 4 == 0 and room["state"] in (None, "listening"):  # in person: the room is heard only while listening
+            n = i_in % len(inbound)
+            src, dst = inbound[n]
             i_in += 1
-            utterance("in", src, dst, 1600 + 150 * (i_in % 4))
+            utterance("in", src, dst, 1600 + 150 * (i_in % 4), check=checks.get(n))
         if state["talk"] and tick % 3 == 0:
             src, dst = OUTBOUND[i_out % len(OUTBOUND)]
             i_out += 1
@@ -221,6 +314,12 @@ def main():
             emit("session", dir="in", state="reconnecting", detail="go_away")
         if tick == 11:
             emit("session", dir="in", state="connected", detail="")
+        if warn_at and tick == warn_at:
+            mic, spk = "Fake Meet mic", "Fake Meet speaker"
+            emit("warn", kind="meet_devices", dir="out", lang=out_lang, meet_mic=mic, meet_spk=spk,
+                 inbound_silent=True,
+                 text=f"The meeting's {LANG_NAMES.get(out_lang, out_lang)} is reaching your microphone, not kana's"
+                      f' capture. In the meeting app set Microphone to "{mic}" and Speakers to "{spk}".')
         if tick == 14:
             emit("error", fatal=False, text="fake: dropped one audio chunk")
         if fatal_at and tick == fatal_at:

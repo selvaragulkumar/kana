@@ -40,7 +40,7 @@ your mic ───────────────────────�
 
 Two Gemini Live sessions run side by side. One interprets the meeting into your earphones. The other interprets you into the meeting, only while Talk is on. A menu-bar panel shows both transcripts, the delay and what the call has cost so far.
 
-**Status, 2026-11-16.** kana has carried two real calls: a first Google Meet call both ways, and an 85-minute Zoom customer meeting (about 1 s delay, ¥5.3 per minute of dense speech). Against an independent transcript of that meeting, two thirds of passages kept their meaning fully or with minor loss; numbers were right 61 times of 77. What went wrong and what changed is in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+**Status, 2026-11-16.** kana has carried two real calls: a first Google Meet call both ways, and an 85-minute Zoom customer meeting (about 1 s delay, ¥5.3 per minute of dense speech). Against an independent transcript of that meeting, two thirds of passages kept their meaning fully or with minor loss; numbers were right 61 times of 77. What went wrong and what changed is in [docs/VERIFICATION.md](docs/VERIFICATION.md). [In person](#in-person) mode (one microphone in a room, no meeting app) is new and untested in a real room until it is.
 
 ## Who is this for
 
@@ -70,6 +70,7 @@ What kana does that we did not find combined anywhere else:
 - **Cost and delay on screen.** The footer shows the running cost in yen from Google's own token counts, and the median delay from speech to interpreted audio for each direction on hover.
 - **Silence is not sent.** A voice-activity gate keeps silence off the wire, and silence that is not sent is not billed.
 - **Silence on same-language speech.** If you speak Japanese yourself, the outbound session says nothing, so you can switch languages mid-sentence.
+- **Numbers and negatives checked.** kana compares the numbers and negatives in each translation with what was heard and notes a mismatch under the row; the audio is unchanged.
 - **A scriptable engine.** The same Python engine runs in a terminal, under tests, or behind the app over a JSON-lines protocol.
 - **No telemetry.** One network host, listed below.
 
@@ -165,6 +166,8 @@ The app's **Setup** page, under ••• › **Setup…**, checks the wiring fo
 
 Zoom in the browser worked with the same two settings as Meet. Zoom desktop and Teams need the same settings, but we have not tried them yet. If the devices are set the wrong way round, kana shows the other side's speech as rows "from you" with no translation: swap them.
 
+If the meeting's language reaches your microphone early in a session, the meeting app is not using the BlackHole pair; kana then shows a card above the transcript naming the microphone and speaker to set in the meeting app.
+
 ## Usage
 
 ### Menu-bar app
@@ -175,7 +178,7 @@ Zoom in the browser worked with the same two settings as Meet. Zoom desktop and 
 2. Pick **Microphone** (your real microphone) and **Earphones**. The app remembers them.
 3. Check the language cards: **You hear English** on the left, **Meet hears 日本語** on the right, with a ⇄ button to swap them. Click either card for the presets, which pair English with Japanese, Chinese, Korean, Spanish, French, German, Hindi or Tamil. **Custom…** takes any two BCP-47 codes.
 4. When the meeting hears Japanese, a small **Business keigo** switch sits under the cards on the right. It is off by default, so the Japanese mirrors how you speak. Turn it on for `--register business`; its tooltip notes that the outbound voice becomes a stock voice, and the right card then reads "Meet hears · business keigo". See [Register](#register).
-5. Press **Start**. Both sessions connect, the dot after the wordmark turns orange with a ping (grey when idle, green while audio passes through untranslated; hover it for the word), and inbound interpretation starts right away.
+5. Press **Start**. Both sessions connect, the dot after the mark turns orange with a ping (grey when idle, green while audio passes through untranslated; hover it for the word), and inbound interpretation starts right away.
 6. To send your voice, hold **Right ⌥** from any app and speak; talk ends when you let go. A quick tap (under 350 ms) keeps talk on until the next tap. The talk bar ("Press to talk ⌥ right") toggles it with a click. While on it reads "Talking · English → 日本語". Outbound always starts muted.
 7. Read both directions in the transcript. The footer is one row: a chip with the running cost in yen on the left (hover it for the call time, the dollar figure and the silence that was never sent; " est." until the engine reports Google's token counts), "powered by zag" in the middle, and ↓ ↑ on the right, one per direction, green when live, orange while connecting, grey when closed. Hover an arrow for the state and the median delay, for example "IN live · 1.8 s".
 
@@ -201,6 +204,28 @@ A dashed chip in the header shows "fallback model" when `gemini-3.8-live` is in 
 **Quit.** The panel's **×** (or ⌘Q) quits kana, stopping a session cleanly first; so does **Quit kana** in the menu-bar menu. Open kana again from Applications or Spotlight.
 
 **Language.** The UI is in English and Japanese. The **EN | JP** switch in the panel header (and in Setup's header) changes it at once; on first run Setup asks for the language before the steps. By default it follows the system language (Japanese when your first preferred language is Japanese, English otherwise), and ••• › **Language** can set it back to System.
+
+### In person
+
+For a meeting in a room, with no meeting app and no BlackHole. The **Online | In person** switch in the panel header (between the state dot and EN | JP) picks the mode; the kana mark is its knob and turns over as it slides, and In person keeps the mark flipped (red bracket top-left) in the header and the mini bar, with a periwinkle accent instead of red. The switch is locked while a session is live.
+
+- **Listening** (talk off): the room microphone feeds the inbound session and you hear English in your earphones.
+- **Speaking** (talk held or latched): the same microphone feeds the outbound session and your Japanese plays from the room speaker.
+- **Settling** (talk just released): the microphone goes nowhere until your Japanese has finished playing, plus half a second, so the Mac never translates its own voice back into your ear.
+
+It is half-duplex, like a phone translator: the room waits for the Mac to finish. A small word beside the talk bar shows the state: Listening, Speaking or Settling…; the talk bar reads "Hold ⌥ right to speak to the room".
+
+Three devices, remembered apart from the Online pair:
+
+| Device | Default | What it does |
+|---|---|---|
+| **Room microphone** | the Mac's built-in microphone | hears the room and you (the iPhone's Continuity microphone works too) |
+| **Your earphones** | the system output | your English; the room speaker is left out of this list |
+| **Room speaker** | the Mac's speakers | your Japanese, for the room |
+
+**Start** refuses when your earphones and the room speaker are the same device (the room would hear your English). BlackHole is not needed: Setup shows step 1 as "Not needed in person" and hides the Meet settings. Pass-through and its ••• toggle do not apply in person. On the command line: `kana --mode room --room-mic NAME --spk EARPHONES --room-spk SPEAKER` (docs/ENGINE.md).
+
+<p align="center"><img src="docs/images/mode-online.png" width="300" alt="The panel Online: the switch with the mark on the left and a red accent"> <img src="docs/images/mode-inperson.png" width="300" alt="The panel In person: the switch with the flipped mark on the right, a periwinkle accent and three device pickers"></p>
 
 ### Command line
 

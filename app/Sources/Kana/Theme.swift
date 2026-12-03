@@ -28,6 +28,18 @@ enum Theme {
     static let accent = c(0xFF4D2E)
     static let accentBg = c(0xFF4D2E, 0.12)
     static let accentLine = c(0xFF4D2E, 0.40)
+    /// In person's chrome accent (slider fill, talk bar highlight, live dot ring, room state
+    /// chip). Text, surfaces and the mark's own red keep their colours in both modes.
+    static let roomAccentHex: UInt32 = 0x7C8CFF
+    static let roomAccent = c(roomAccentHex)
+    /// The chrome accent at mode progress p: 0 = Online (brand red), 1 = In person; in between a
+    /// straight sRGB mix (the transition's still frames).
+    static func chrome(_ p: Double) -> Color {
+        let q = CGFloat(min(max(p, 0), 1))
+        func ch(_ hex: UInt32, _ shift: UInt32) -> CGFloat { CGFloat((hex >> shift) & 0xFF) / 255 }
+        func mix(_ shift: UInt32) -> CGFloat { ch(0xFF4D2E, shift) * (1 - q) + ch(roomAccentHex, shift) * q }
+        return Color(nsColor: NSColor(srgbRed: mix(16), green: mix(8), blue: mix(0), alpha: 1))
+    }
     static let ok = c(0x3DD68C)
     static let alertBg = c(0xFF4D2E, 0.10)
     static let alertLine = c(0xFF4D2E, 0.38)
@@ -35,6 +47,9 @@ enum Theme {
     static let alertText = c(0xF2C2B8)
     static let liveText = c(0xFFD3C9)
     static let streamOff = c(0x5A5A60)
+    /// The translation check's note under a row: warm, readable on the dark surface, and apart
+    /// from the brand red so it never reads as an error.
+    static let noteAmber = c(0xF5C518, 0.9)
 
     // MARK: Fonts
 
@@ -167,10 +182,12 @@ struct SmallButtonStyle: ButtonStyle {
 /// Bare icon button (refresh, dismiss, expand, more).
 struct IconButtonStyle: ButtonStyle {
     var color: Color = Theme.text3
+    /// Hit target; the panel header uses 26 to fit the mode switch on one row.
+    var size: CGFloat = 28
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(configuration.isPressed ? .white : color)
-            .frame(minWidth: 28, minHeight: 28)
+            .frame(minWidth: size, minHeight: 28)
             .contentShape(Rectangle())
     }
 }
@@ -195,6 +212,8 @@ extension View {
 struct StatePill: View {
     let live: Bool
     var passing = false
+    /// The ping ring's colour: the chrome accent (red Online, #7C8CFF In person).
+    var ring: Color = Theme.accent
     var lang = L10n.lang   // re-renders the pill when the UI language changes
     var word: String { live ? L10n.t("Live") : (passing ? L10n.t("Not translating") : L10n.t("Idle")) }
     /// A dot, nothing else: orange with a ping while live, green while audio passes through
@@ -202,7 +221,7 @@ struct StatePill: View {
     var body: some View {
         ZStack {
             Circle().fill(live ? Theme.accent : (passing ? Theme.ok : Theme.text4)).frame(width: 8, height: 8)
-            if live { PingRing() }
+            if live { PingRing(color: ring) }
         }
         .frame(width: 16, height: 16)
         .help(word)
@@ -212,6 +231,7 @@ struct StatePill: View {
 
 /// The live dot's ping: a ring scaling .4 → 1.4 while fading out, every 1.6 s.
 struct PingRing: View {
+    var color: Color = Theme.accent
     private let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     var body: some View {
         if reduce {
@@ -221,7 +241,7 @@ struct PingRing: View {
                 let p = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
                 let e = 1 - pow(1 - p, 2)  // ease-out
                 Circle()
-                    .strokeBorder(Theme.accent, lineWidth: 2)
+                    .strokeBorder(color, lineWidth: 2)
                     .frame(width: 15, height: 15)
                     .scaleEffect(0.4 + e)
                     .opacity(0.8 * (1 - e))
@@ -247,6 +267,7 @@ struct DashedBadge: View {
 
 /// The talk bar's level meter: five red bars, 5 → 20 pt, .9 s alternate, staggered.
 struct LevelMeter: View {
+    var color: Color = Theme.accent
     private let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     private let delays: [Double] = [0, -0.2, -0.5, -0.1, -0.7]
     var body: some View {
@@ -258,7 +279,7 @@ struct LevelMeter: View {
                     let tri = abs(phase.truncatingRemainder(dividingBy: 2) - 1)  // 1→0→1
                     let e = (1 - cos(.pi * (1 - tri))) / 2
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(Theme.accent)
+                        .fill(color)
                         .frame(width: 3, height: reduce ? 12 : 5 + 15 * e)
                 }
             }

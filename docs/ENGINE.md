@@ -31,7 +31,11 @@ because that would create a feedback loop.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--mic NAME` | system default input | Your real microphone. Matched as a case-insensitive substring. |
-| `--spk NAME` | system default output | Your earphones. Matched as a substring. |
+| `--spk NAME` | system default output | Your earphones. Matched as a substring. In room mode it must be a different device from `--room-spk` and not a virtual cable. |
+| `--mode meeting\|room` | `meeting` | `meeting` is a meeting app on the virtual cables, as described here. `room` is in person: one room microphone, no meeting app, no BlackHole (see [Room mode](#room-mode)). |
+| `--room-mic NAME` | system default input | Room mode: the one microphone (a substring, like `--mic`). The iPhone Continuity microphone is a valid choice. |
+| `--room-spk NAME` | system default output | Room mode: where your translation plays for the room. |
+| `--room-tail MS` | `500` | Room mode: silence kept on the listening side after the last translated sample has played. |
 | `--meet-mic NAME` | `BlackHole 2ch` (Windows: `CABLE-A`) | The device the meeting app uses as its microphone. A VB-Audio cable may be named by either end ("CABLE-A Output" finds "CABLE-A Input"). |
 | `--meet-spk NAME` | `BlackHole 16ch` (Windows: `CABLE-B`) | The device the meeting app uses as its speakers. |
 | `--in LANG` | `en` | The language you hear (BCP-47). |
@@ -56,8 +60,9 @@ because that would create a feedback loop.
 | `--capture-latency low\|default` | `low` | With `low`, a BlackHole capture device (the meeting audio) is opened at PortAudio latency `low` with 10 ms blocks, collected into the 100 ms chunks the session gets. Each chunk then reaches the engine about 7 ms after its last sample instead of about 67 ms. Other inputs (your microphone) keep the defaults: they were not measured. `default` opens every input as before. See [LATENCY.md](LATENCY.md). |
 | `--save-dir DIR` | `~/Library/Application Support/kana` (Windows: `%LOCALAPPDATA%\kana`) | Transcripts are written to `DIR/transcripts/`. |
 | `--no-save` | | Saves no transcripts. |
-| `--passthrough` | | No translation, no network, no key. Copies the meeting (`--meet-spk`) to your earphones (`--spk`) and your microphone (`--mic`) to the meeting (`--meet-mic`), untranslated. See [Pass-through](#pass-through). |
+| `--passthrough` | | No translation, no network, no key. Copies the meeting (`--meet-spk`) to your earphones (`--spk`) and your microphone (`--mic`) to the meeting (`--meet-mic`), untranslated. See [Pass-through](#pass-through). With `--mode room` it is a fatal error (`pass-through needs a meeting app`), reported before any device is opened. |
 | `--voice-own-language off\|on` | `off` | Inbound speech that is already the language you hear (English spoken in the room reaching the remote microphone and coming back on the meeting audio). `off`: still transcribed and paired, marked `echo` in its `transcript` events, but its audio is not played. `on`: played like the rest (still marked). See [Own language coming back](#own-language-coming-back). |
+| `--check on\|off` | `on` | The translation check: once a row is final, the numbers and negatives of its translation are compared with what was heard, and a mismatch is a `check` event (a note under the row). It never changes audio, rows or pairing. Japanese ↔ English only. See [Translation check](#translation-check). |
 | `--json` | | Runs the JSON-lines protocol described below. |
 
 Exit codes: `0` is a clean exit and `2` is a fatal error, such as a missing key, a missing
@@ -92,11 +97,59 @@ audio through when idle", on by default), so Meet is never silent between sessio
 - No key is read and no connection is opened. `--in`, `--out`, `--model`, `--provider`, `--vad`
   and the file and dump flags do not apply. No transcripts are saved.
 
+## Room mode
+
+`--mode room` is for sitting in a room with people who speak the other language: no meeting app
+and no virtual cable. One microphone (`--room-mic`) hears the room, your earphones (`--spk`) play
+the inbound translation and the room speaker (`--room-spk`, the Mac's speakers by default) plays
+the outbound one. It is half-duplex, like a phone translator: the room waits for the Mac to
+finish. Both sessions stay open on fixed devices the whole time; only the routing of the
+microphone changes, on the talk state.
+
+One `audio.Capture` opens the room microphone. A router (`kana/room.py`) reads every 100 ms chunk
+and feeds both directions every chunk, so both voice gates run continuously:
+
+| State | When | Inbound receives | Outbound receives |
+|---|---|---|---|
+| `listening` | talk off, not settling | the real chunk | zeros |
+| `speaking` | talk on | zeros | the real chunk |
+| `settling` | talk off, the translation still playing or within the tail | zeros | zeros |
+
+- **Zeros, not nothing.** A zero chunk has the same length as the real one, so the voice gate
+  closes an open utterance by its normal hangover, the keepalive logic is unchanged and no code
+  path has to learn about "no audio".
+- **Settling.** `audio.Playback.queued_ms()` says how much audio the room speaker still holds;
+  the router reads it every chunk, and also counts any chunk on which the speaker played
+  something (a short model chunk can drain between two reads) as busy. Settling ends once the
+  speaker has been idle for `--room-tail` ms. If talk turns off and nothing is queued, settling
+  lasts only the tail. Translated audio that arrives after settling ended (the model often
+  answers a second after talk was released) starts settling again. Talk on during settling
+  resumes speaking at once.
+- **Gates.** The outbound direction keeps its talk gate exactly as in meeting mode; the zeros are
+  a second line of defence. The inbound direction is muted outside `listening`, so a chunk never
+  reaches the inbound session then. The own-language echo mute stays on the inbound side: your
+  own English heard by the room microphone while listening is transcribed but not voiced.
+- **Loop guard.** The shared microphone is by design (the meeting-mode "both directions capture
+  the same device" check does not apply). At start-up the engine exits with a fatal `error`
+  before `ready` when the earphones and the room speaker are the same device
+  (`Earphones and room speaker are both "X": the room would hear your English; pick earphones`)
+  or when the earphones are a virtual cable (`Earphones are a virtual cable; in person, pick real
+  earphones`).
+- **Flags.** `--mic`, `--meet-mic` and `--meet-spk` are ignored. `--only in` listens only (no
+  speaking side, no tail); `--only out` speaks only. `--in-file` / `--out-file` replace the room
+  microphone for that direction; with both on a file there is no shared capture and the state
+  still follows talk and the room speaker. `--passthrough` is refused.
+- The room microphone, earphones and room speaker are watched and reopened by name like any
+  other stream (see [Audio device dropouts](#audio-device-dropouts)).
+
 ## Terminal mode
 
 Without `--json`, the engine prints a banner, the path of the saved transcript and one line per
 sentence. Lines look like `[IN ja->en] こんにちは。` and `[IN ja->en] => Hello.`. Space toggles
-push-to-talk and `q` quits; this needs a terminal on stdin.
+push-to-talk and `q` quits; this needs a terminal on stdin. In room mode it also prints
+`[room] listening`, `[room] speaking` or `[room] settling` at start and on every change. A
+translation check prints `[check] in#12 magnitude: 数百億円 → several hundred million yen (expect tens
+of billions)`, and the meeting-devices warning `[warn] ` and its text.
 
 ## JSON protocol (`--json`)
 
@@ -117,16 +170,30 @@ only `quit` applies; `talk` gets a non-fatal `error`.
 
 ### Events (stdout), in the order they first appear
 
-**`ready`**: the devices are open. A direction that is not running is `null`, and so is its model.
+**`ready`**: the devices are open. `mode` is `meeting` or `room` (`--mode`). A direction that is not running is `null`, and so is its model.
 A file source is shown as `file <path>`. `model` is the `--model` flag, or the provider's default model when it is not given (`gpt-realtime-translate` names the OpenAI provider; no separate provider field). `in_model` and `out_model`
 are the models each direction actually uses (with an `@vertex` suffix under `--backend vertex`),
 and `register` is the `--register` flag.
 ```json
-{"t": 1794481886.512, "ev": "ready", "in": {"src": "BlackHole 16ch", "sink": "MacBook Pro Speakers"}, "out": {"src": "MacBook Pro Microphone", "sink": "BlackHole 2ch"}, "model": "gemini-3.5-live-translate-preview", "register": "default", "in_model": "gemini-3.5-live-translate-preview", "out_model": "gemini-3.5-live-translate-preview", "in_lang": "en", "out_lang": "ja"}
+{"t": 1794481886.512, "ev": "ready", "mode": "meeting", "in": {"src": "BlackHole 16ch", "sink": "MacBook Pro Speakers"}, "out": {"src": "MacBook Pro Microphone", "sink": "BlackHole 2ch"}, "model": "gemini-3.5-live-translate-preview", "register": "default", "in_model": "gemini-3.5-live-translate-preview", "out_model": "gemini-3.5-live-translate-preview", "in_lang": "en", "out_lang": "ja"}
 ```
 
-With `--passthrough`, `ready` has `"mode": "passthrough"` and only the two loops; a live `ready`
-has no `mode`. Pass-through sends no `saved`, `talk`, `session`, `transcript`, `latency`, `audio`
+In room mode `in.src` and `out.src` are both the room microphone, `in.sink` is the earphones
+and `out.sink` the room speaker:
+```json
+{"t": 1794481886.512, "ev": "ready", "mode": "room", "in": {"src": "MacBook Pro Microphone", "sink": "AirPods Pro"}, "out": {"src": "MacBook Pro Microphone", "sink": "MacBook Pro Speakers"}, "model": "gemini-3.5-live-translate-preview", "register": "default", "in_model": "gemini-3.5-live-translate-preview", "out_model": "gemini-3.5-live-translate-preview", "in_lang": "en", "out_lang": "ja"}
+```
+
+**`room`** (room mode only): where the room microphone goes, `listening`, `speaking` or
+`settling` (see [Room mode](#room-mode)). Sent once right after `ready` (`listening`, or
+`speaking` when talk starts on) and on every change. Meeting mode never sends it; `talk` events
+and the `talk` command are unchanged.
+```json
+{"t": 1794481887.020, "ev": "room", "state": "listening"}
+```
+
+With `--passthrough`, `ready` has `"mode": "passthrough"` and only the two loops. (Before 0.2.1 a
+live `ready` had no `mode`; an app that sees none may assume `meeting`.) Pass-through sends no `saved`, `talk`, `session`, `transcript`, `latency`, `audio`
 or `usage`: after `ready` come only `error` and `bye`.
 ```json
 {"t": 1794481886.512, "ev": "ready", "mode": "passthrough", "in": {"src": "BlackHole 16ch", "sink": "AirPods Pro"}, "out": {"src": "AirPods Pro", "sink": "BlackHole 2ch"}}
@@ -233,6 +300,33 @@ utterance is closed by the next onset, because the translation may still be on i
 translation arrives later after all, a `transcript` event fills the row as usual.
 ```json
 {"t": 1794481315.120, "ev": "untranslated", "dir": "out", "row": 5}
+```
+
+**`check`**: the translation check found a mismatch in row `row` of direction `dir`, once the
+row is final (see [Translation check](#translation-check)). `kind` is `magnitude` (a number off
+by a factor of 100 or more), `number` (any other number mismatch) or `negation` (one side is
+negative, the other not). `src` is the source fragment that triggered it (the number with its
+counter, or the clause with the negation), `dst` the translation fragment it was compared with or
+`""`, and `expect` how the source reads in the translation's language: a number (`"30,000"` for
+English, `"3万"` style for Japanese), a magnitude phrase (`"tens of billions"`, `"数百億"`), or
+`"negative"` / `"affirmative"` for the source's polarity. One event per reported row; a row is
+never reported twice with the same result. Additive: an app that does not know it ignores it.
+```json
+{"t": 1794481320.114, "ev": "check", "dir": "in", "row": 12, "kind": "magnitude", "src": "数百億円", "dst": "several hundred million yen", "expect": "tens of billions"}
+{"t": 1794481330.114, "ev": "check", "dir": "in", "row": 15, "kind": "number", "src": "22人", "dst": "20 members", "expect": "22"}
+{"t": 1794481340.114, "ev": "check", "dir": "in", "row": 19, "kind": "negation", "src": "開かない", "dst": "", "expect": "negative"}
+```
+
+**`warn`**: a non-fatal warning with a `kind`, sent at most once per kind per session. `text` is
+English, for terminal mode and for apps that do not know the kind; an app that knows it renders
+its own text from the fields. Future warnings reuse the event with another `kind`. The only kind
+today is `meet_devices` (meeting mode only, see [Meeting devices](#meeting-devices)): the
+meeting's language is reaching the microphone path, so the meeting app's devices are not the
+virtual cables. `lang` is `--out`, `meet_mic` / `meet_spk` are the `--meet-mic` / `--meet-spk`
+values, and `inbound_silent` is `true` when the inbound voice gate has not opened once so far
+(the capture side hears nothing, which is what a wrong speaker setting looks like).
+```json
+{"t": 1794481420.0, "ev": "warn", "kind": "meet_devices", "dir": "out", "lang": "ja", "meet_mic": "BlackHole 2ch", "meet_spk": "BlackHole 16ch", "inbound_silent": true, "text": "The meeting's Japanese is reaching your microphone, not kana's capture. In the meeting app set Microphone to \"BlackHole 2ch\" and Speakers to \"BlackHole 16ch\"."}
 ```
 
 **`latency`**: sent once per utterance, when it closes. Either field is `null` when it could not
@@ -467,6 +561,82 @@ written in Latin script (`--in en`, `es`, `fr`, `de`, ...) against a meeting lan
 not (`--out ja`, `zh`, `ko`, `hi`, ...), and only inbound. `--in en --out es`, or a Japanese
 listener, is not checked.
 
+### Meeting devices
+
+The outbound direction gets the mirror of that check. In meeting mode, for each of the first six
+outbound utterances, the engine decides from its first input-transcription chunks whether the
+microphone path is hearing the *meeting's* language (6 or more letters of the meeting's script and
+more than twice as many as Latin words: the same thresholds, the verdict inverted;
+`session.meeting_language_checker`). Each decision is a `mic_language` line in the events log.
+When two of those six are the meeting's language, the meeting app's devices are almost certainly
+not the BlackHole pair (on 2026-11-16 the other side's Japanese reached the microphone path for
+the first 3.5 minutes and was shown untranslated), and the engine sends one `warn` event, kind
+`meet_devices`, and prints `[warn] ` with its text in terminal mode. Counting utterances rather
+than time means a listener who does not press talk for a while still gets the warning. After the
+sixth outbound utterance the detector stops: a late line in the meeting's language on the
+microphone is the room's own speaker leaking, which is normal. Nothing is muted or changed. It
+runs only when the two languages differ by script, and never in room mode, where one microphone
+hears everyone by design.
+
+## Translation check
+
+The errors a listener cannot notice from the English alone are numbers and negations: the
+2026-11-16 accuracy check found seven negations flipped and two hundred-fold errors on 万 / 億
+with the source transcription right beside them. So once the pairer has sealed a row (12 s after
+its last change, or at the end of the run: no more text can join it) and the row has both a source
+and a translation, `kana/check.py` reads both sides and reports a mismatch as a `check` event. It
+runs in both directions and in both modes, with `--check on` (the default), when one side is
+Japanese and the other English; other language pairs are not checked. It only reads text: audio,
+rows and pairing are never touched. Rows marked `echo` and rows with no translation are skipped.
+
+**Numbers.** Japanese: Arabic digits (half- and full-width, with `,` and `.`), kanji digits
+〇一二三四五六七八九 with 十 百 千 as multipliers and 万 億 兆 as scale words, in mixed forms (3万5千 =
+35,000, 1.5億, 三十). 数 before a scale word (数百億) is magnitude-only: its power of ten is known,
+its mantissa not. Counters and units after a number (円 個 人 件 回 社 名 台 分 時 日 月 年 % パーセント
+and a few more) are stripped; N時 and N月 keep the number; a time keeps its hour only (10:30 and
+10時30分 → 10; an hour also matches its 12-hour twin). A lone kanji digit is a number only before a
+counter, and words that contain kanji numerals (一緒, 十分, 統一, 万全, …) are not numbers. English:
+digits with `,` and `.`, `k`, scale words `hundred` … `trillion` (also `a hundred`), number words
+`one` to `ninety-nine` and their compounds, ordinals (`3rd`), month names (November = 11) and
+`hh:mm` (the hour); `several`, `a few`, `tens of`, `hundreds of` before a scale word, or a plural
+scale word (`thousands of`), is magnitude-only. A spoken number split by the transcription
+("400 68") is also read as its sum.
+
+Two values match when they are equal to three significant figures, or when one is magnitude-only
+and the other lies in the same power of ten. A row is reported when both sides have at least one
+value and some source value has no match: kind `magnitude` when a translation value differs from
+it by exactly 10^k with k ≥ 2, otherwise `number`. A translation with no values ("a few", "many")
+is not reported, nor are translation values with no source counterpart (the model expanding "a
+dozen"). Years match as plain numbers. A lone 1 on the source side (1つ, 一回, English "one" with no
+scale word) is not read: English renders it "a", "once" or "alone" as often as "one".
+
+**Negatives.** Each side gets a polarity from its negation markers, odd = negative, even =
+affirmative, so a double negative is affirmative. Japanese markers: ない 無い ません なかった
+ませんでした なく なくて ず ずに ぬ じゃない ではない できない できません いない しない なし and the ん
+contraction (わからん). Not counted: obligation (なければならない, なきゃ, ないといけない,
+なくてはいけない, ねばならない), only (しかない, しか … ない in one clause), might (かもしれない), surely
+(に違いない), a rhetorical question or suggestion at a clause end (じゃないですか, ではないでしょうか,
+じゃん, ではないか), even if not (なくても), and words that only contain the letters (すみません,
+少ない, まず, ないし, なくなる, …). English markers: not, n't, no (before a word), never, none,
+nothing, nobody, nowhere, neither (neither … nor counts once), nor, without, cannot, lack(s/ing),
+unable, fail(s/ed) to, unless. Not counted: not only, not just, no doubt, no problem, nothing but,
+and question tags (isn't it?). A row is reported, kind `negation`, when the two polarities differ.
+
+**Where it shows.** The `check` event (JSON mode), a `check` line in the events log, a
+`[check] …` line in terminal mode, and in the saved `.md` transcript an italic line under the row
+(`— check: 数百億円 → tens of billions`, or `— check: source is negative`), written as a table row
+of its own so the table stays one table. The `.srt` is unchanged.
+
+**Measured** on the 2026-11-16 call before merge (counts only, in
+[research/2026-11-30-translation-check.md](research/2026-11-30-translation-check.md)): 439 rows
+checked; 8 of the 9 known errors reported (the miss kept a "not" on another predicate, which a
+marker count cannot see); false reports 0 `magnitude`, 1 `number`, 6 `negation` (1 per 73 rows),
+under the one-per-fifty bar. For any call recorded since 0.2.0:
+
+```sh
+.venv/bin/python -m kana.replay <file>.events.jsonl --dir in --check   # counts and every check event
+```
+
 ## Utterances and latency
 
 An **utterance** runs from a voice-activity onset until the next onset, or until 1.5 s pass with
@@ -540,9 +710,13 @@ engine-wide lines) and `ev`, plus small fields:
 | `utterance_open` | `seq`, `onset` (false when opened by text or audio with no onset) | an utterance started |
 | `utterance_close` | `seq`, `quiet` | an utterance closed (`quiet`: after 1.5 s of quiet) |
 | `device` | `state` (`open`, `lost`, `reopen_failed`, `reopened`, `gone`), `name`, and per state `kind`, `reason`, `xruns`, `attempt(s)`, `after_s` | an audio device's lifecycle (engine-wide; see Audio device dropouts) |
+| `room` | `state` (`listening`, `speaking`, `settling`), `queued_ms` (settling only: what the room speaker still held) | room mode: at start and on every change of where the microphone goes (engine-wide; see Room mode) |
 | `transcript` | `kind`, `text`, `row`, `row_text`, `merge_into` | every `transcript` op the pairer emitted, as sent to the app |
 | `untranslated` | `row` | an `untranslated` event was sent |
 | `echo` | `seq` (utterance), `echo`, `play`, `words` or `why` | an inbound utterance was decided to be (or, with `echo: false` and `why`, no longer to be) the listener's own language |
+| `mic_language` | `seq` (utterance), `meeting` | meeting mode, outbound: one of the first six utterances was decided to be (`true`) or not to be the meeting's language (see Meeting devices) |
+| `check` | `row`, `kind`, `src`, `dst`, `expect` | the translation check reported a row (the same fields as the `check` event) |
+| `warn` | `kind`, `lang`, `meet_mic`, `meet_spk`, `inbound_silent`, `text` | a `warn` event was sent (on the direction it names, `out` for `meet_devices`) |
 | `stopped` | | the direction stopped |
 | `exit` | `reason` (`quit`, `eof`, `stopped`, or the exception name, e.g. `KeyboardInterrupt`) | the engine is exiting (engine-wide) |
 
@@ -559,6 +733,7 @@ changes (see `tests/test_pairing_v2.py`); from the shell:
 ```sh
 .venv/bin/python -m kana.replay ~/Library/Application\ Support/kana/transcripts/2026-11-16-1115.events.jsonl
 .venv/bin/python -m kana.replay <file> --logged   # the rows the app showed during the call
+.venv/bin/python -m kana.replay <file> --check    # the translation check on the replayed rows
 ```
 
 A replay seals rows only at logged events, not every 100 ms as the live engine does, so a row can

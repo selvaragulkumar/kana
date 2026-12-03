@@ -38,11 +38,24 @@ class Rec:
                "model": "m", "in_lang": "en", "out_lang": "ja"}),
     ("ready", {"mode": "passthrough", "in": {"src": "BlackHole 16ch", "sink": "AirPods"},
                "out": {"src": "MacBook Pro Microphone", "sink": "BlackHole 2ch"}}),
+    ("ready", {"mode": "room", "in": {"src": "MacBook Pro Microphone", "sink": "AirPods"},
+               "out": {"src": "MacBook Pro Microphone", "sink": "MacBook Pro Speakers"},
+               "model": "m", "in_lang": "en", "out_lang": "ja"}),
+    ("room", {"state": "listening"}),
+    ("room", {"state": "settling"}),
     ("talk", {"on": False}),
     ("transcript", {"dir": "in", "kind": "src", "text": "こんにちは。", "final": True}),
     ("transcript", {"dir": "in", "kind": "src", "text": "Can you hear me?", "row": 4, "row_text": "Can you hear me?",
                     "final": True, "echo": True}),
     ("untranslated", {"dir": "out", "row": 3}),
+    ("check", {"dir": "in", "row": 12, "kind": "magnitude", "src": "数百億円", "dst": "several hundred million yen",
+               "expect": "tens of billions"}),
+    ("check", {"dir": "in", "row": 15, "kind": "number", "src": "22人", "dst": "20 members", "expect": "22"}),
+    ("check", {"dir": "in", "row": 19, "kind": "negation", "src": "開かない", "dst": "", "expect": "negative"}),
+    ("warn", {"kind": "meet_devices", "dir": "out", "lang": "ja", "meet_mic": "BlackHole 2ch",
+              "meet_spk": "BlackHole 16ch", "inbound_silent": True,
+              "text": "The meeting's Japanese is reaching your microphone, not kana's capture. In the meeting app "
+                      "set Microphone to \"BlackHole 2ch\" and Speakers to \"BlackHole 16ch\"."}),
     ("session", {"dir": "out", "state": "reconnecting", "detail": "go_away"}),
     ("audio", {"dir": "in", "sent_s": 12.3, "recv_s": 9.8}),
     ("error", {"fatal": True, "text": "boom"}),
@@ -212,7 +225,7 @@ async def test_amain_json_mode_ready_talk_audio_and_quit(monkeypatch, tmp_path):
     task = asyncio.create_task(cli.amain(args, dirs, connect, emit=rec, commands=commands()))
     await wait_for(lambda: rec.of("audio"))
     assert rec.items[0] == ("ready", {
-        "in": {"src": "BlackHole 16ch", "sink": "AirPods"},
+        "mode": "meeting", "in": {"src": "BlackHole 16ch", "sink": "AirPods"},
         "out": {"src": "MacBook Pro Microphone", "sink": "BlackHole 2ch"},
         "model": "m-translate", "register": "default", "in_model": "m-translate",
         "out_model": "m-translate", "in_lang": "en", "out_lang": "ja"})
@@ -418,3 +431,56 @@ def test_fake_engine_marks_english_from_the_room_as_echo():
                     sleep=lambda s: None, echo=True)
     assert all(f["echo"] is True for f in rec.of("transcript"))
     assert any(src.isascii() for src, _ in fake.INBOUND)  # the fake sends such a row
+
+
+async def test_amain_room_mode_ready_mode_room_event_and_talk(monkeypatch, tmp_path):
+    """Room mode: one capture on the room microphone, ready names it for both directions
+    and a `room` event follows ready at once."""
+    opened = []
+
+    class OneCapture(FakeStream):
+        def __init__(self, device, q, loop, **kw):
+            opened.append((device, kw.get("name")))
+
+    class Speaker(FakeStream):
+        def queued_ms(self):
+            return 0
+
+        def played(self):
+            return 0
+
+    monkeypatch.setattr(cli.audio, "Playback", Speaker)
+    monkeypatch.setattr(cli.audio, "Capture", OneCapture)
+    monkeypatch.setattr(events, "audio_ticker", lambda dirs, emit, interval=1.0: _fast_ticker(dirs, emit))
+    connect, _ = make_connect([FakeSession([], block_after=True), FakeSession([], block_after=True)])
+    args = cli.parse_args(["--json", "--mode", "room", "--model", "m-translate", "--save-dir", str(tmp_path)])
+    mic = ("dev", 0, "MacBook Pro Microphone")
+    dirs = {"IN": (mic, (1, "AirPods")), "OUT": (mic, (2, "MacBook Pro Speakers"))}
+    cmds: asyncio.Queue = asyncio.Queue()
+
+    async def commands():
+        while (l := await cmds.get()) is not None:
+            yield l
+
+    rec = Rec()
+    task = asyncio.create_task(cli.amain(args, dirs, connect, emit=rec, commands=commands()))
+    await wait_for(lambda: rec.of("talk"))
+    assert opened == [(0, "MacBook Pro Microphone")]  # one capture for both directions
+    ev, ready = rec.items[0]
+    assert ev == "ready" and ready["mode"] == "room"
+    assert ready["in"] == {"src": "MacBook Pro Microphone", "sink": "AirPods"}
+    assert ready["out"] == {"src": "MacBook Pro Microphone", "sink": "MacBook Pro Speakers"}
+    assert rec.items[1] == ("room", {"state": "listening"})
+    assert [e for e, _ in rec.items[2:4]] == ["saved", "talk"]
+    cmds.put_nowait('{"cmd":"quit"}')
+    await asyncio.wait_for(task, 2)
+    md = rec.of("saved")[0]["md"]
+    log = [json.loads(l) for l in open(md[:-3] + ".events.jsonl")]
+    assert [e["state"] for e in log if e["ev"] == "room"] == ["listening"]
+
+
+def test_ready_mode_is_meeting_by_default_and_the_inbound_gate_stays_open():
+    args = cli.parse_args(["--model", "m-translate"])
+    dirs = {"IN": (("dev", 5, "BlackHole 16ch"), (1, "AirPods"))}
+    assert args.mode == "meeting" and cli.ready_fields(args, dirs)["mode"] == "meeting"
+    assert cli.inbound_muted(None)() is False

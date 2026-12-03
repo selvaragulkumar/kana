@@ -28,9 +28,34 @@ struct TranscriptRow: Identifiable, Equatable {
     /// (`EngineProcess.settleStaleRows`). Shown as a quiet dash instead of typing dots.
     /// A translation that still arrives is shown as usual.
     var settled = false
+    /// The engine's translation check found a number or a negative that differs from what was
+    /// heard (`check` event). Shown as a note under the translation; the audio is unchanged.
+    var check: RowCheck? = nil
 
     /// Waiting for a translation that may still come.
     var pending: Bool { dst.isEmpty && !settled }
+}
+
+/// One `check` event's finding for a row (docs/superpowers/specs/2026-11-30-translation-check-and-meet-devices.md).
+struct RowCheck: Equatable {
+    /// "number" | "magnitude" | "negation" (another kind from a newer engine is shown like a number).
+    let kind: String
+    /// The source fragment that triggered it, as heard.
+    let src: String
+    /// How the source reads in the translation's language: "300,000,000", "tens of billions",
+    /// or "negative" / "affirmative" for a negation.
+    let expect: String
+}
+
+/// A non-fatal `warn` event, shown as a card above the transcript until dismissed or Stop.
+struct EngineWarning: Equatable {
+    let kind: String
+    /// English text from the engine, for kinds this app does not know.
+    let text: String
+    let lang: String?
+    let meetMic: String?
+    let meetSpk: String?
+    let inboundSilent: Bool?
 }
 
 enum Direction: String {
@@ -78,7 +103,17 @@ struct EngineEvent: Decodable {
     let register: String?
     let in_lang: String?
     let out_lang: String?
-    let mode: String?         // ready: "passthrough" for --passthrough; absent for a live session
+    let mode: String?         // ready: "meeting" | "room" | "passthrough" (absent from an older engine)
+    // check (`kind` above: number | magnitude | negation; `row` and `dir` name the row)
+    let src: String?
+    let dst: String?
+    let expect: String?
+    // warn (`kind` above: meet_devices; `text` the engine's English)
+    let lang: String?
+    let meet_mic: String?
+    let meet_spk: String?
+    let inbound_silent: Bool?
+    // room: "state" above carries "listening" | "speaking" | "settling"
 }
 
 /// Session state per direction, shown as a tiny label in the footer.

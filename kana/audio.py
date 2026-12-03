@@ -449,6 +449,14 @@ class Playback(_Watched):
         if len(x):
             self.ring.push(resample(x, OUT_RATE, self.rate))
 
+    def queued_ms(self) -> int:
+        """Milliseconds of audio still waiting to be played (room mode settles on it)."""
+        return self.ring.queued() * 1000 // self.rate
+
+    def played(self) -> int:
+        """Samples played so far (resets on reopen); room mode treats any change as busy."""
+        return self.ring.played
+
     def _cb(self, outdata, frames, time_info, status):
         self._stamp(status)
         try:

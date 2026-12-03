@@ -38,6 +38,20 @@ final class Prefs: ObservableObject {
     @Published var language: L10n.Choice {
         didSet { d.set(language.rawValue, forKey: "uiLanguage"); L10n.set(language) }
     }
+    /// "meeting" (Online, the default: Meet or Zoom through BlackHole) or "room" (In person:
+    /// one room microphone, the talk key decides where it goes). See
+    /// docs/superpowers/specs/2026-11-19-room-mode.md. Not saved while `ephemeral` (renders).
+    @Published var mode: String {
+        didSet { if !Self.ephemeral { d.set(mode, forKey: "mode") } }
+    }
+    var isRoom: Bool { mode == "room" }
+    /// Offscreen renders flip `mode` without touching the user's saved choice.
+    static var ephemeral = false
+    /// The In person devices, kept apart from the Online microphone and earphones ("mic", "spk").
+    /// Empty = the default: the Mac's built-in microphone, the system output, the Mac's speakers.
+    static let roomMicKey = "roomMic"
+    static let roomEarphonesKey = "roomEarphones"
+    static let roomSpeakerKey = "roomSpeaker"
     /// Paths from the engine's last `saved` event, kept across launches.
     @Published var lastTranscriptMD: String? {
         didSet { d.set(lastTranscriptMD, forKey: "lastTranscriptMD") }
@@ -51,6 +65,7 @@ final class Prefs: ObservableObject {
         engineProvider = d.string(forKey: "engineProvider") == "openai" ? "openai" : "gemini"
         talkKey = d.string(forKey: "talkKey").flatMap(TalkKey.init(rawValue:)) ?? .rightOption
         passthroughWhenIdle = d.object(forKey: "passthroughWhenIdle") as? Bool ?? true
+        mode = d.string(forKey: "mode") == "room" ? "room" : "meeting"
         language = d.string(forKey: "uiLanguage").flatMap(L10n.Choice.init(rawValue:)) ?? .system
         L10n.set(language)
     }

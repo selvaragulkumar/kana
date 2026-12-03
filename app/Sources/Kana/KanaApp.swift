@@ -44,6 +44,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MiniBarRender.run(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
             exit(0)
         }
+        // `kana --render-mode <dir>`: the Online / In person switch, panel and mini bar, offscreen.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-mode"), i + 1 < CommandLine.arguments.count {
+            ModeRender.run(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+            exit(0)
+        }
+        // `kana --render-check <dir>`: the translation check note and the meeting-devices warning, offscreen.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-check"), i + 1 < CommandLine.arguments.count {
+            CheckRender.run(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+            exit(0)
+        }
         // `kana --render-setup <dir>`: the Setup page in its first-launch states, offscreen.
         if let i = CommandLine.arguments.firstIndex(of: "--render-setup"), i + 1 < CommandLine.arguments.count {
             SetupRender.run(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))

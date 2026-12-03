@@ -247,3 +247,39 @@
 /* Credit line under the footer and at the end of Setup. %@ is the drawn ZAG wordmark. */
 "powered by %@" = "powered by %@";
 "Made by ZAG. Opens withzag.com." = "ZAG が開発しています。クリックで withzag.com を開きます。";
+
+/* Room mode: the Online / In person switch, In person devices, talk bar and Setup (docs/superpowers/specs/2026-11-19-room-mode.md). */
+"Online" = "オンライン";
+"In person" = "対面";
+"Stop to switch" = "切り替えるには停止してください";
+"In person: the room microphone, your earphones and the room speaker. Click for Online." = "対面: 部屋のマイク、あなたのイヤホン、部屋のスピーカーを使います。クリックでオンラインに切り替えます。";
+"Online: Meet or Zoom through BlackHole. Click for In person." = "オンライン: BlackHole 経由で Meet や Zoom とつなぎます。クリックで対面に切り替えます。";
+"Mode" = "モード";
+"Earphones and room speaker are both \"%@\": the room would hear your English. Pick your earphones." = "イヤホンと部屋のスピーカーがどちらも「%@」です。このままでは部屋にあなたの英語が聞こえます。イヤホンを選んでください。";
+"Hold %@ to speak to the room" = "%@ を押したまま部屋に話します";
+"Press %@ to speak to the room" = "%@ を押して部屋に話します";
+"Listening pauses while your Japanese plays" = "日本語の再生中は聞き取りを止めます";
+"Listening pauses while your translation plays" = "訳の再生中は聞き取りを止めます";
+"Listening" = "聞いています";
+"Speaking" = "話しています";
+"Settling…" = "待機中…";
+"Your translation is still playing to the room; listening resumes after it." = "訳を部屋に再生しています。終わると聞き取りを再開します。";
+"Room microphone" = "部屋のマイク";
+"Your earphones" = "あなたのイヤホン";
+"Room speaker" = "部屋のスピーカー";
+"Mac's microphone" = "Mac のマイク";
+"Mac's speakers" = "Mac のスピーカー";
+"%@ (the room speaker)" = "%@ (部屋のスピーカー)";
+"The room hears" = "部屋に聞こえる";
+"The room hears · business keigo" = "部屋に聞こえる · ビジネス敬語";
+"↓ from the room" = "↓ 部屋から";
+"From the room" = "部屋から";
+"Not needed in person" = "対面では不要です";
+"BlackHole carries a meeting app's audio. In person, kana uses the room microphone and speaker directly." = "BlackHole は会議アプリの音声を運ぶためのものです。対面では、kana が部屋のマイクとスピーカーを直接使います。";
+
+/* Translation check and meeting-devices warning (docs/superpowers/specs/2026-11-30-translation-check-and-meet-devices.md). */
+"Source says %@ (%@)" = "原文は %@（%@）";
+"Source is negative" = "原文は否定";
+"Source is affirmative" = "原文は肯定";
+"kana checked the numbers and negatives in this row against what was heard. The audio was not changed." = "kana がこの行の数字と否定を原文と照合しました。音声は変えていません。";
+"The meeting's %@ is reaching your microphone, not kana's capture. In the meeting app set Microphone to \"%@\" and Speakers to \"%@\"." = "相手の%@がkanaの取り込みではなくマイクに入っています。会議アプリでマイクを「%@」、スピーカーを「%@」にしてください。";

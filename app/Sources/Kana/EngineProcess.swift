@@ -187,6 +187,44 @@ enum EngineError: LocalizedError {
     }
 }
 
+/// The three In person devices as saved (Prefs.room*Key; empty = the default).
+struct RoomDevices: Equatable {
+    var mic: String
+    var earphones: String
+    var speaker: String
+
+    @MainActor static func saved() -> RoomDevices {
+        let d = UserDefaults.standard
+        return RoomDevices(mic: d.string(forKey: Prefs.roomMicKey) ?? "",
+                           earphones: d.string(forKey: Prefs.roomEarphonesKey) ?? "",
+                           speaker: d.string(forKey: Prefs.roomSpeakerKey) ?? "")
+    }
+
+    /// Names for the engine flags, defaults filled in: the Mac's built-in microphone and
+    /// speakers for the room, the system output for the earphones (nil = leave the flag out,
+    /// the engine then takes the system default).
+    func resolved() -> (mic: String?, earphones: String?, speaker: String?) {
+        (mic.isEmpty ? CoreAudioDevices.builtInName(input: true) : mic,
+         earphones.isEmpty ? nil : earphones,
+         speaker.isEmpty ? CoreAudioDevices.builtInName(input: false) : speaker)
+    }
+
+    /// The device each output will really open, for the same-device check.
+    func effectiveOutputs() -> (earphones: String?, speaker: String?) {
+        let r = resolved()
+        let fallback = CoreAudioDevices.defaultOutputName()
+        return (r.earphones ?? fallback, r.speaker ?? fallback)
+    }
+
+    /// The in-panel refusal when your earphones and the room speaker are one device (your
+    /// English would play to the room); nil when they differ or cannot be told apart yet.
+    func clash() -> String? {
+        let o = effectiveOutputs()
+        guard let e = o.earphones, let s = o.speaker, e.lowercased() == s.lowercased() else { return nil }
+        return L10n.f("Earphones and room speaker are both \"%@\": the room would hear your English. Pick your earphones.", e)
+    }
+}
+
 /// Splits a byte stream into lines. Used from a FileHandle's serial readability queue only.
 private final class LineSplitter: @unchecked Sendable {
     private var buffer = Data()
@@ -254,6 +292,9 @@ final class EngineProcess: ObservableObject {
     @Published private(set) var usd: Double = 0
     @Published private(set) var lastError: String?
     @Published private(set) var lastErrorFatal = false
+    /// The latest `warn` event (meeting devices set the wrong way, …). Not an error: it changes
+    /// neither the mark nor the dot. Cleared on dismiss and at Stop; a new warning replaces it.
+    @Published private(set) var lastWarning: EngineWarning?
     @Published private(set) var model: String?
     /// Running median onset-to-audio latency per direction ("in"/"out"), from the audio tick.
     @Published private(set) var latencyMs: [String: Double] = [:]
@@ -263,6 +304,11 @@ final class EngineProcess: ObservableObject {
     @Published private(set) var lastUtterance: [String: (Double?, Double?)] = [:]
     /// Set when a start fails with a device problem; the panel opens Setup.
     @Published var needsSetup = false
+    /// In person only: where the room microphone goes, from the engine's `room` events
+    /// ("listening", "speaking", "settling"); nil in a meeting session or before the first one.
+    @Published private(set) var roomState: String?
+    /// `ready.mode` of the running session ("meeting" or "room"; nil from an older engine).
+    @Published private(set) var sessionMode: String?
 
     // Devices
     @Published private(set) var inputs: [AudioDevice] = []
@@ -391,8 +437,11 @@ final class EngineProcess: ObservableObject {
     /// Offscreen rendering only (`kana --render-intro`): fills the published state with demo
     /// data without starting a process.
     func loadPreview(rows: [TranscriptRow], running: Bool, live: Bool, talking: Bool = false,
-                     inputs: [AudioDevice] = [], outputs: [AudioDevice] = [], fake: Bool = false) {
+                     inputs: [AudioDevice] = [], outputs: [AudioDevice] = [], fake: Bool = false,
+                     roomState: String? = nil, warning: EngineWarning? = nil) {
         self.rows = rows
+        self.lastWarning = warning
+        self.roomState = roomState
         self.running = running
         self.ready = running
         self.talking = talking
@@ -416,14 +465,22 @@ final class EngineProcess: ObservableObject {
         let d = UserDefaults.standard
         start(mic: d.string(forKey: "mic"), spk: d.string(forKey: "spk"),
               inLang: d.string(forKey: "inLang") ?? "en", outLang: d.string(forKey: "outLang") ?? "ja",
-              business: d.bool(forKey: "businessKeigo"))
+              business: d.bool(forKey: "businessKeigo"),
+              room: prefs.isRoom ? RoomDevices.saved() : nil)
     }
 
-    func start(mic: String?, spk: String?, inLang: String, outLang: String, business: Bool) {
+    /// `room` set: an In person session (`--mode room`) on those devices; `mic` and `spk` are
+    /// then not used. Refused before launch when the earphones and the room speaker are one device.
+    func start(mic: String?, spk: String?, inLang: String, outLang: String, business: Bool,
+               room: RoomDevices? = nil) {
+        if let room, let clash = room.clash() {
+            showError(clash, fatal: false)
+            return
+        }
         if process != nil && kind == .passthrough {
             // The pass-through engine holds the devices: quit it, start once it has exited.
             afterExit = { [weak self] in
-                self?.start(mic: mic, spk: spk, inLang: inLang, outLang: outLang, business: business)
+                self?.start(mic: mic, spk: spk, inLang: inLang, outLang: outLang, business: business, room: room)
             }
             stop()
             return
@@ -435,8 +492,16 @@ final class EngineProcess: ObservableObject {
         var args = ["--json", "--in", inLang, "--out", outLang,
                     "--register", business && !openai ? "business" : "default"]
         if openai { args += ["--provider", "openai"] }
-        if let mic, !mic.isEmpty { args += ["--mic", mic] }
-        if let spk, !spk.isEmpty { args += ["--spk", spk] }
+        if let room {
+            let r = room.resolved()
+            args += ["--mode", "room"]
+            if let m = r.mic { args += ["--room-mic", m] }
+            if let e = r.earphones { args += ["--spk", e] }
+            if let s = r.speaker { args += ["--room-spk", s] }
+        } else {
+            if let mic, !mic.isEmpty { args += ["--mic", mic] }
+            if let spk, !spk.isEmpty { args += ["--spk", spk] }
+        }
         if !prefs.saveTranscripts { args.append("--no-save") }
 
         // The Keychain key goes into the child's environment, never onto the command line.
@@ -478,11 +543,14 @@ final class EngineProcess: ObservableObject {
         usd = 0
         lastError = nil
         lastErrorFatal = false
+        lastWarning = nil
         sawFatal = false
         stopRequested = false
         ready = false
         talking = false
         model = nil
+        roomState = nil
+        sessionMode = nil
         inState = .none   // set by session events; a one-direction run leaves the other at –
         outState = .none
 
@@ -560,7 +628,8 @@ final class EngineProcess: ObservableObject {
     /// session ends, after Setup's Done, when the pref is turned on. Never after a
     /// pass-through failure by itself, so a broken device cannot cause a restart loop.
     func resumePassthrough() {
-        guard prefs.passthroughWhenIdle, process == nil, !quitting, !Self.previewMode,
+        // In person there is no meeting app to pass audio to.
+        guard prefs.passthroughWhenIdle, !prefs.isRoom, process == nil, !quitting, !Self.previewMode,
               Self.passthroughPrereqsMet() else { return }
         let d = UserDefaults.standard
         startPassthrough(mic: d.string(forKey: "mic"), spk: d.string(forKey: "spk"))
@@ -585,6 +654,23 @@ final class EngineProcess: ObservableObject {
         kind = .passthrough
         stdinHandle = input
         passingThrough = true
+    }
+
+    /// The Online / In person switch moved (only while no live session runs). In person stops a
+    /// running pass-through (nothing to pass); back to Online, idle is pass-through again when
+    /// the pref is on, as at launch.
+    func modeChanged() {
+        if prefs.isRoom {
+            if process != nil && kind == .passthrough {
+                afterExit = nil
+                stop()
+            }
+        } else if process != nil && kind == .passthrough {
+            afterExit = { [weak self] in self?.resumePassthrough() }   // still stopping from a quick round trip
+        } else {
+            resumePassthrough()
+        }
+        if lastError != nil && !lastErrorFatal { lastError = nil }   // a refused start no longer applies
     }
 
     /// ••• › Pass audio through when idle was switched.
@@ -613,6 +699,7 @@ final class EngineProcess: ObservableObject {
     /// Asks the engine to quit, then terminates it if it does not exit in time.
     func stop() {
         guard let p = process else { return }
+        if kind == .live { lastWarning = nil }   // the warning was about this session
         stopRequested = true
         send(["cmd": "quit"])
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
@@ -674,6 +761,7 @@ final class EngineProcess: ObservableObject {
         defer { updateMarkState() }
         ready = false
         talking = false
+        roomState = nil
         startedAt = nil
         if inState != .none { inState = .closed }
         if outState != .none { outState = .closed }
@@ -699,6 +787,8 @@ final class EngineProcess: ObservableObject {
 
     func dismissError() { lastError = nil; updateMarkState() }
 
+    func dismissWarning() { lastWarning = nil }
+
     // MARK: Events
 
     private func handle(line: String, kind: Kind) {
@@ -722,8 +812,12 @@ final class EngineProcess: ObservableObject {
             inModel = e.in_model
             outModel = e.out_model
             register = e.register
+            sessionMode = e.mode
         case "talk":
             talking = e.on ?? false
+        case "room":
+            // In person: listening / speaking / settling (Japanese still playing, plus a tail).
+            if let s = e.state, ["listening", "speaking", "settling"].contains(s) { roomState = s }
         case "transcript":
             guard let dir = Direction(rawValue: e.dir ?? ""), let text = e.text, !text.isEmpty else { return }
             addTranscript(dir: dir, kind: e.kind ?? "src", text: text,
@@ -754,6 +848,19 @@ final class EngineProcess: ObservableObject {
                let i = rows.firstIndex(where: { $0.dir == dir && $0.key == row }), rows[i].pending {
                 rows[i].settled = true
             }
+        case "check":
+            // The engine's translation check: a note under that row. A later event for the same
+            // row replaces the earlier one (the row may have grown since).
+            if let dir = Direction(rawValue: e.dir ?? ""), let row = e.row, let checkKind = e.kind,
+               let i = rows.firstIndex(where: { $0.dir == dir && $0.key == row }) {
+                rows[i].check = RowCheck(kind: checkKind, src: e.src ?? "", expect: e.expect ?? "")
+            }
+        case "warn":
+            // In person shares one microphone by design, so a device warning never applies there.
+            guard sessionMode != "room", !prefs.isRoom, let warnKind = e.kind else { return }
+            lastWarning = EngineWarning(kind: warnKind, text: e.text ?? "", lang: e.lang,
+                                        meetMic: e.meet_mic, meetSpk: e.meet_spk,
+                                        inboundSilent: e.inbound_silent)
         case "latency":
             if let dir = e.dir { lastUtterance[dir] = (e.onset_to_audio_ms, e.src_final_to_dst_final_ms) }
         case "saved":

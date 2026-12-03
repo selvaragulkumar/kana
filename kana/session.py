@@ -136,6 +136,58 @@ def own_language_checker(listener: str, meeting: str):
     return check
 
 
+def meeting_language_checker(listener: str, meeting: str):
+    """The mirror of own_language_checker for the outbound direction (the microphone path):
+    text -> True (clearly the *meeting's* language) / False / None (not enough yet), with the
+    same thresholds, or None when script cannot tell the two languages apart."""
+    own = own_language_checker(listener, meeting)
+    if own is None:
+        return None
+
+    def check(text: str) -> bool | None:
+        v = own(text)
+        return None if v is None else not v
+    return check
+
+
+# --- the meeting app's devices not on the virtual cables ---------------------------
+# On 2026-11-16 the meeting app's devices were not the BlackHole pair for the first 3.5 min:
+# the other side's Japanese reached the microphone path and was shown untranslated. The
+# meeting's language on the microphone early in a meeting-mode session means exactly that.
+MEET_DEVICES_FIRST = 6  # only the first six outbound utterances are looked at (no wall clock)
+MEET_DEVICES_HITS = 2   # ... two of them in the meeting's language: warn
+WARN_LANG_NAMES = {"en": "English", "ja": "Japanese", "zh": "Chinese", "ko": "Korean", "hi": "Hindi",
+                   "es": "Spanish", "fr": "French", "de": "German", "pt": "Portuguese"}
+
+
+class MeetDevicesWatch:
+    """Counts outbound utterances decided as the meeting's language among the first
+    MEET_DEVICES_FIRST and warns once at the MEET_DEVICES_HITS-th. Changes nothing."""
+
+    def __init__(self, lang: str, meet_mic: str, meet_spk: str, warn, inbound_silent=lambda: True):
+        self.lang, self.meet_mic, self.meet_spk = lang, meet_mic, meet_spk
+        self.warn = warn                      # (fields) once
+        self.inbound_silent = inbound_silent  # () -> the inbound voice gate has never opened
+        self.hits = 0
+        self.fired = False
+
+    def decided(self, seq: int, meeting: bool) -> None:
+        if self.fired or seq > MEET_DEVICES_FIRST or not meeting:
+            return
+        self.hits += 1
+        if self.hits >= MEET_DEVICES_HITS:
+            self.fired = True
+            self.warn(self.fields())
+
+    def fields(self) -> dict:
+        code = self.lang.split("-")[0].lower()
+        name = WARN_LANG_NAMES.get(code, self.lang)
+        text = (f"The meeting's {name} is reaching your microphone, not kana's capture. In the meeting app set "
+                f"Microphone to \"{self.meet_mic}\" and Speakers to \"{self.meet_spk}\".")
+        return {"kind": "meet_devices", "dir": "out", "lang": self.lang, "meet_mic": self.meet_mic,
+                "meet_spk": self.meet_spk, "inbound_silent": bool(self.inbound_silent()), "text": text}
+
+
 UTTERANCE_QUIET_S = 1.5  # close an utterance this long after its last event, once speech has ended
 
 
@@ -154,6 +206,8 @@ class Utterance:
     dst: list[str] = field(default_factory=list)
     seq: int = 0  # numbers utterances within a direction; pairing never folds text across them
     echo: bool | None = None  # already the listener's language (None: not decided yet)
+    meeting: bool | None = None  # outbound: the meeting's language on the microphone (None: not decided)
+    heard_mic: str = ""          # its input transcription so far, for that decision
     heard: str = ""           # its input transcription so far, for the echo decision
 
     def touch(self, now: float) -> None:
@@ -180,7 +234,8 @@ class Direction:
                  is_muted=lambda: False, out=print, dump=None, backoff=(1, 2, 4), emit=None,
                  vad: VAD | None = None, on_utterance=None, clock=time.monotonic, instruction=None,
                  on_row=None, live_options: dict | None = None, keepalive_s: float = KEEPALIVE_S,
-                 log=None, own_language=None, voice_own_language: bool = False):
+                 log=None, own_language=None, voice_own_language: bool = False,
+                 meeting_language=None, on_mic_language=None, check=None, on_check=None):
         self.label, self.src, self.dst, self.model = label, src, dst, model
         self.in_q, self.out_q, self.connect = in_q, out_q, connect
         self.is_muted, self.out, self.dump, self.backoff = is_muted, out, dump, backoff
@@ -194,6 +249,15 @@ class Direction:
         self.voice_own_language = voice_own_language
         self.echo_rows: dict[int, bool] = {}  # row -> echo flag sent with its transcript events
         self.echo_dropped_bytes = 0           # model audio not played because it was an echo
+        # Outbound: meeting_language(text) -> True/False/None (meeting_language_checker), None = off;
+        # on_mic_language(seq, meeting) gets each decision (MeetDevicesWatch.decided).
+        self.meeting_language = meeting_language
+        self.on_mic_language = on_mic_language
+        # The translation check (kana/check.py): check(row_id, src, dst, echo=) -> Finding | None,
+        # run on each sealed row; on_check(dir, Row, Finding) for the saved transcript.
+        self.check = check
+        self.on_check = on_check
+        self.onsets = 0  # voice-activity onsets so far: 0 = the voice gate never opened
         self.vad = vad if vad is not None else VAD(gate=False)
         self.on_utterance = on_utterance  # (dir, Utterance) when an utterance closes
         self.clock = clock
@@ -206,7 +270,8 @@ class Direction:
         # Source/translation rows (kana/pairing.py, v2: fed every transcription chunk as it
         # arrives); on_row(dir, Row) receives each row once it can no longer change (saved
         # transcripts). A pairer without `chunks` (kana/pairing_v1.py) is fed whole sentences.
-        self.pairer = Pairer(on_row=(lambda r: on_row(label.lower(), r)) if on_row else None)
+        self.on_row = on_row
+        self.pairer = Pairer(on_row=self.row_sealed)
         self.latencies: list[int] = []
         # Server-reported tokens. Every usage_metadata message is a delta: Live
         # Translate reports each 1-2 s of streaming, the general model each turn
@@ -350,6 +415,7 @@ class Direction:
 
     def _onset(self) -> None:
         now = self.clock()
+        self.onsets += 1
         self.close_utterance()
         self._utt_seq += 1
         self.utt = Utterance(onset=now, first=now, last=now, seq=self._utt_seq)
@@ -398,6 +464,40 @@ class Direction:
             u.echo = verdict
             self.elog("echo", seq=u.seq, echo=verdict, play=not verdict or self.voice_own_language,
                       words=len(_LATIN_WORD.findall(u.heard)))
+
+    def _decide_meeting(self, u: Utterance, text: str) -> None:
+        """Outbound: decides once per utterance, from its first input chunks, whether the
+        microphone path is hearing the meeting's language (the meeting app's devices are not
+        the virtual cables). Only the first MEET_DEVICES_FIRST utterances; nothing is muted."""
+        if self.meeting_language is None or u.meeting is not None or u.seq > MEET_DEVICES_FIRST:
+            return
+        u.heard_mic += text
+        verdict = self.meeting_language(u.heard_mic)
+        if verdict is None:
+            return
+        u.meeting = verdict
+        self.elog("mic_language", seq=u.seq, meeting=verdict)
+        if self.on_mic_language is not None:
+            self.on_mic_language(u.seq, verdict)
+
+    def row_sealed(self, r) -> None:
+        """A row can no longer change: it is saved, then checked (kana/check.py)."""
+        if self.on_row is not None:
+            self.on_row(self.label.lower(), r)
+        if self.check is None:
+            return
+        f = self.check(r.id, r.src_text, r.dst_text, echo=self.echo_rows.get(r.id, False))
+        if f is None:
+            return
+        d = self.label.lower()
+        self.elog("check", row=r.id, **f.fields())
+        if self.emit is not None:
+            self.emit("check", dir=d, row=r.id, **f.fields())
+        else:
+            dst = f" → {f.dst}" if f.dst else ""
+            self.out(f"[check] {d}#{r.id} {f.kind}: {f.src}{dst} (expect {f.expect})")
+        if self.on_check is not None:
+            self.on_check(d, r, f)
 
     def _mark_rows(self, u: Utterance, ops: list[dict]) -> None:
         if u.echo:
@@ -535,6 +635,7 @@ class Direction:
         self._buf[kind] += text
         if kind == "in":
             self._decide_echo(self._current(), text)
+            self._decide_meeting(self._current(), text)
         if getattr(self.pairer, "chunks", False):
             u, now = self._current(), self.clock()
             u.touch(now)

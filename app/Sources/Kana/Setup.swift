@@ -47,7 +47,8 @@ final class SetupModel: ObservableObject {
     var blackholeMissing: Bool { bh2 == nil || bh16 == nil }
 
     // First-launch steps, in order: drivers, key, permissions.
-    var driversDone: Bool { !blackholeMissing }
+    /// In person needs no BlackHole: the room microphone and speaker are real devices.
+    var driversDone: Bool { !blackholeMissing || Prefs.shared.isRoom }
     /// The key of the engine in use: Gemini's, or OpenAI's when ••• › Engine is OpenAI (a .env or
     /// environment OPENAI_API_KEY also works; the app only sees the Keychain one).
     var keyDone: Bool { Prefs.shared.usesOpenAI ? (openaiKeySaved || keySource != .missing) : keySource != .missing }
@@ -287,10 +288,15 @@ struct SetupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     section(L10n.t("1  Audio drivers"))
-                    check(model.bh2 != nil, "BlackHole 2ch", model.bh2 != nil ? L10n.t("Found. Meet's microphone.") : L10n.t("Missing. Meet's microphone."))
-                    check(model.bh16 != nil, "BlackHole 16ch", model.bh16 != nil ? L10n.t("Found. Meet's speakers.") : L10n.t("Missing. Meet's speakers."))
-                    if model.blackholeMissing || model.install != .idle { installCard }
-                    if !model.blackholeMissing { testCard }
+                    if prefs.isRoom {
+                        notNeeded(L10n.t("Not needed in person"),
+                                  L10n.t("BlackHole carries a meeting app's audio. In person, kana uses the room microphone and speaker directly."))
+                    } else {
+                        check(model.bh2 != nil, "BlackHole 2ch", model.bh2 != nil ? L10n.t("Found. Meet's microphone.") : L10n.t("Missing. Meet's microphone."))
+                        check(model.bh16 != nil, "BlackHole 16ch", model.bh16 != nil ? L10n.t("Found. Meet's speakers.") : L10n.t("Missing. Meet's speakers."))
+                        if model.blackholeMissing || model.install != .idle { installCard }
+                        if !model.blackholeMissing { testCard }
+                    }
 
                     section(L10n.t("2  Gemini API key"))
                     check(model.keySource != .missing, model.keySource != .missing ? L10n.t("Key found") : L10n.t("No key"), keySourceText)
@@ -315,10 +321,12 @@ struct SetupView: View {
                     }
                     talkKeyRow
 
-                    section(L10n.t("Meet settings (set these by hand)"))
-                    manual(L10n.t("Meet › Settings › Audio › Microphone"), "BlackHole 2ch")
-                    manual(L10n.t("Meet › Settings › Audio › Speakers"), "BlackHole 16ch")
-                    manual(L10n.t("macOS › Sound › Output"), L10n.t("your earphones"))
+                    if !prefs.isRoom {   // no meeting app in person
+                        section(L10n.t("Meet settings (set these by hand)"))
+                        manual(L10n.t("Meet › Settings › Audio › Microphone"), "BlackHole 2ch")
+                        manual(L10n.t("Meet › Settings › Audio › Speakers"), "BlackHole 16ch")
+                        manual(L10n.t("macOS › Sound › Output"), L10n.t("your earphones"))
+                    }
 
                     section(L10n.t("Engine"))
                     check(model.engineFound, model.engineFound ? L10n.t("Engine found") : L10n.t("Engine not found"), EngineLocation.summary) {
@@ -579,6 +587,29 @@ struct SetupView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         if ok { row.surfaceCard() } else { row.alertCard() }
+    }
+
+    /// A step that does not apply: a quiet card with a muted (grey) tick, no action.
+    private func notNeeded(_ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.text4)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.ui(13, 600))
+                    .foregroundStyle(Theme.text2)
+                Text(detail)
+                    .font(Theme.ui(12))
+                    .foregroundStyle(Theme.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .surfaceCard()
     }
 
     private func resultLine(_ ok: Bool, _ text: String) -> some View {

@@ -97,6 +97,39 @@ Two things are outside the software and are the user's job:
 
 Same-language speech also stays silent. Both directions set `echo_target_language=False`, so if you speak the meeting's language yourself, the outbound direction produces nothing, and the same holds for inbound speech already in your language.
 
+## Room mode
+
+`--mode room` (spec: `superpowers/specs/2026-11-19-room-mode.md`) is for meetings in person: no meeting app, no BlackHole, three real devices.
+
+| Device | What writes to it | What reads from it |
+|---|---|---|
+| Room microphone (`--room-mic`) | the room, you included | the router, which feeds both directions |
+| Your earphones (`--spk`) | the engine's IN direction | your ears |
+| Room speaker (`--room-spk`) | the engine's OUT direction | the room |
+
+- **One capture, a router.** Both directions would capture the same microphone, which meeting mode refuses as a loop. Room mode opens it once and `kana/room.py` time-shares it: every 100 ms chunk goes to the inbound session while listening (talk off), to the outbound session while speaking (talk on), and to neither while settling. The other direction gets a zero chunk of the same length.
+- **Half-duplex.** The room speaker is right next to the microphone, and full-duplex would need echo cancellation against the Mac's own output. Instead, after talk is released the microphone goes nowhere until the room speaker has played its last translated sample plus `--room-tail` (500 ms), so the Mac never translates its own Japanese back into your ear. Translated audio that arrives later starts settling again. The room waits for the Mac to finish, like a phone translator.
+- **Why zeros.** Feeding zeros rather than nothing keeps every downstream rule as it is: the voice gate closes an open utterance by its hangover, the keepalive clock runs, and nothing has to learn about missing audio.
+- **Gates.** The outbound talk gate is unchanged; the inbound direction is muted outside listening. So your microphone reaches the outbound session only while talk is on, as in meeting mode, and the room reaches the inbound session only while nothing is playing from the room speaker.
+- **Loop guard.** The earphones must differ from the room speaker (or the room would hear your English) and must not be a virtual cable; both are fatal at start-up, before `ready`. Pass-through does not apply (there is no meeting to pass).
+
+The device watcher reopens the room microphone, earphones and room speaker like any other stream.
+
+## The translation check and the meeting-devices warning
+
+Both are side emitters: they read what the engine already has and only send events, so they can
+never change audio, rows or pairing. The translation check (`kana/check.py`, `--check on` by
+default) hangs off the pairer's sealed-row callback: when `Pairer.seal` hands a row to
+`Direction.row_sealed`, the row is saved first, then a per-direction `RowChecker` reads its two
+sides for numbers and negation polarity and, on a mismatch, the direction emits one `check`
+event (and an events-log line, a terminal line, a note under the row in the `.md`). A sealed row
+cannot grow any more, so each row is judged once on its final text; echo rows and rows without a
+translation are skipped. The meeting-devices warning is the outbound mirror of the inbound echo
+check: `Direction` decides per utterance whether the microphone hears the meeting's language and
+passes each decision to a `MeetDevicesWatch` built by `amain` in meeting mode only, which sends
+one `warn` event. Room mode builds no watch, because one microphone hearing everyone is the design
+there.
+
 ## Session lifetime
 
 A meeting lasts longer than a Live connection. Each `Direction.run()` loop handles that.

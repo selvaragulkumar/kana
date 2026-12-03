@@ -33,6 +33,35 @@ enum CoreAudioDevices {
         devices.first { $0.name == name } ?? devices.first { $0.name.localizedCaseInsensitiveContains(name) }
     }
 
+    /// The system default output's name (what an empty "Your earphones" plays to).
+    static func defaultOutputName() -> String? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr,
+              id != 0 else { return nil }
+        return name(of: id)
+    }
+
+    /// The Mac's own microphone (input) or speakers (output): the In person defaults. Nil on a
+    /// Mac without one (a Mac mini has no microphone); the engine then uses the system default.
+    static func builtInName(input: Bool) -> String? {
+        all().first { d in
+            (input ? d.inputChannels : d.outputChannels) > 0 && transport(of: d.id) == kAudioDeviceTransportTypeBuiltIn
+        }?.name
+    }
+
+    private static func transport(of id: AudioDeviceID) -> UInt32 {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var value = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr ? value : 0
+    }
+
     private static func name(of id: AudioDeviceID) -> String? {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
                                               mScope: kAudioObjectPropertyScopeGlobal,

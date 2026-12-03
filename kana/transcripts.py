@@ -70,3 +70,8 @@ class TranscriptWriter:
         b = max(last - self.start_mono, a + 0.5)
         text = " → ".join(t for t in (" ".join(source.split()), " ".join(translation.split())) if t)
         self._write(self.srt, f"{self.index}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n\n")
+
+    def note(self, text: str) -> None:
+        """An italic line under the last row (the translation check, kana/check.py), as a table
+        row of its own so the table stays one table. The .srt is unchanged."""
+        self._write(self.md, f"| | | | *{md_cell(text)}* |\n")

@@ -11,11 +11,13 @@ import wave
 from pathlib import Path
 
 from . import audio, backend, events, paths
+from .check import make_checker
 from .eventlog import EventLog
 from .openai_session import OPENAI_MODEL, OpenAIDirection
 from .ptt import PTT
+from .room import DEFAULT_TAIL_MS, LISTENING, SETTLING, RoomRouter
 from .session import (AUDIO_RATES_PER_MIN, DEFAULT_MODEL, FALLBACK_MODEL, KEIGO_INSTRUCTION, Direction,
-                      own_language_checker)
+                      MeetDevicesWatch, meeting_language_checker, own_language_checker)
 from .transcripts import TranscriptWriter
 from .vad import DEFAULT_HANGOVER_MS, VAD
 
@@ -28,6 +30,16 @@ def parse_args(argv=None):
                                 description="Two-way live voice translation for meetings (Gemini Live).")
     p.add_argument("--mic", help="your real microphone (substring; default: system default input)")
     p.add_argument("--spk", help="your earphones (substring; default: system default output)")
+    p.add_argument("--mode", choices=["meeting", "room"], default="meeting",
+                   help="meeting = a meeting app on the virtual cables; room = in person: one room microphone, "
+                        "the talk key decides which direction hears it, your Japanese plays from --room-spk "
+                        "(default: %(default)s; docs/ENGINE.md)")
+    p.add_argument("--room-mic", help="room mode: the one microphone (substring; default: system default input)")
+    p.add_argument("--room-spk", help="room mode: where your translation plays for the room "
+                                      "(substring; default: system default output)")
+    p.add_argument("--room-tail", type=int, default=DEFAULT_TAIL_MS,
+                   help="room mode: ms the microphone stays off after your translation finished playing "
+                        "(default: %(default)s)")
     p.add_argument("--meet-mic", default=MEET_MIC, help="device Meet uses as Microphone (default: %(default)s)")
     p.add_argument("--meet-spk", default=MEET_SPK, help="device Meet uses as Speakers (default: %(default)s)")
     p.add_argument("--in", dest="in_lang", default="en", help="language you hear (BCP-47, default: %(default)s)")
@@ -83,6 +95,10 @@ def parse_args(argv=None):
                    help="inbound speech that is already the language you hear (room audio coming back on the "
                         "meeting): off = transcribed but not played; on = played like the rest "
                         "(default: %(default)s; docs/ENGINE.md)")
+    p.add_argument("--check", choices=["on", "off"], default="on",
+                   help="compare the numbers and negatives of each row's translation with what was heard and "
+                        "note a mismatch (a `check` event; the audio is unchanged) (default: %(default)s; "
+                        "docs/ENGINE.md)")
     p.add_argument("--json", action="store_true",
                    help="JSON lines on stdout, commands on stdin (protocol for the menu-bar app)")
     return resolve_platform(resolve_provider(p.parse_args(argv)))
@@ -148,6 +164,8 @@ def plan(args):
     def dev(name, kind):
         return resolve_device(args, name, kind)
 
+    if getattr(args, "mode", "meeting") == "room":
+        return plan_room(args)
     dirs = {}
     if args.only != "out":
         src = ("file", args.in_file) if args.in_file else ("dev", *dev(args.meet_spk, "input"))
@@ -161,6 +179,29 @@ def plan(args):
             raise audio.DeviceError(f'Inbound and outbound would both capture "{si[2]}" (feedback loop); pick distinct devices')
         if ki[1] == ko[1]:
             raise audio.DeviceError(f'Earphones and Meet microphone are both "{ki[1]}" (feedback loop); pick distinct devices')
+    return dirs
+
+
+def plan_room(args):
+    """Room mode: both directions capture the room microphone (the router time-shares
+    it, so the meeting-mode "same capture" check does not apply); inbound plays to the
+    earphones, outbound to the room speaker. Those two must differ, or the room would
+    hear your English, and the earphones may not be a virtual cable."""
+    def dev(name, kind):
+        return resolve_device(args, name, kind)
+
+    uses_mic = (args.only != "out" and not args.in_file) or (args.only != "in" and not args.out_file)
+    mic = ("dev", *dev(args.room_mic, "input")) if uses_mic else None
+    dirs = {}
+    if args.only != "out":
+        dirs["IN"] = (("file", args.in_file) if args.in_file else mic, dev(args.spk, "output"))
+    if args.only != "in":
+        dirs["OUT"] = (("file", args.out_file) if args.out_file else mic, dev(args.room_spk, "output"))
+    if len(dirs) == 2 and dirs["IN"][1][1] == dirs["OUT"][1][1]:
+        raise audio.DeviceError(f'Earphones and room speaker are both "{dirs["IN"][1][1]}": the room would hear '
+                                "your English; pick earphones")
+    if "IN" in dirs and audio.is_virtual_cable(dirs["IN"][1][1]):
+        raise audio.DeviceError("Earphones are a virtual cable; in person, pick real earphones")
     return dirs
 
 
@@ -201,7 +242,8 @@ def ready_fields(args, dirs) -> dict:
         return {"src": f"file {src[1]}" if src[0] == "file" else src[2], "sink": sink}
     models = direction_models(args)
     be = getattr(args, "backend", "developer")
-    return {"in": side("IN"), "out": side("OUT"), "model": args.model, "register": args.register,
+    return {"mode": getattr(args, "mode", "meeting"), "in": side("IN"), "out": side("OUT"),
+            "model": args.model, "register": args.register,
             "in_model": backend.model_label(models["IN"][0], be) if "IN" in dirs else None,
             "out_model": backend.model_label(models["OUT"][0], be) if "OUT" in dirs else None,
             "in_lang": args.in_lang, "out_lang": args.out_lang}
@@ -226,15 +268,40 @@ async def amain(args, dirs, connect, emit=None, commands=None) -> None:
 
     def save(direction, row):  # one row per paired source/translation (kana/pairing.py)
         writer.add(direction, row.src_text, row.dst_text, row.first, row.last)
+
+    def checked(direction, row, finding):  # the translation check's note, under its row (kana/check.py)
+        writer.note(finding.note())
+
     tasks = []
     directions = {}
+    watch = meet_devices_watch(args, dirs, warner(emit, elog), inbound_silent=lambda: "IN" not in directions
+                               or directions["IN"].onsets == 0)
     streams = []  # capture and playback, watched and reopened by audio.watch_streams
     fatal_text = None
+    players = {}
+    router = room_q = None
+    if getattr(args, "mode", "meeting") == "room":  # one microphone, routed by talk (kana/room.py)
+        def room_changed(state, queued_ms):
+            if emit is not None:
+                emit("room", state=state)
+            else:
+                print(f"[room] {state}")
+            if elog:
+                elog(None, "room", state=state, queued_ms=queued_ms if state == SETTLING else None)
+        router = RoomRouter((lambda: not ptt.muted) if "OUT" in dirs else (lambda: False),
+                            tail_ms=args.room_tail, on_state=room_changed)
     with contextlib.ExitStack() as stack:
         for label, ((kind, *src), (sink_i, sink_name)) in dirs.items():
             in_q, out_q = asyncio.Queue(maxsize=50), asyncio.Queue()
             if kind == "file":
                 pcm = audio.read_wav_16k(src[0])
+            elif router is not None:
+                router.feeds[label] = in_q
+                if room_q is None:  # the room microphone, opened once for both directions
+                    room_q = asyncio.Queue(maxsize=50)
+                    streams.append(stack.enter_context(audio.Capture(
+                        src[0], room_q, loop, **audio.capture_options(src[1], args.capture_latency),
+                        name=src[1], resolve=reopen_resolver(args, src[0], src[1], "input"))))
             else:
                 streams.append(stack.enter_context(audio.Capture(
                     src[0], in_q, loop, **audio.capture_options(src[1], args.capture_latency),
@@ -243,21 +310,30 @@ async def amain(args, dirs, connect, emit=None, commands=None) -> None:
             player = stack.enter_context(audio.Playback(sink_i, catch_up_ms=catch_up, name=sink_name,
                                                         resolve=reopen_resolver(args, sink_i, sink_name, "output")))
             streams.append(player)
+            players[label] = player
             tasks.append(asyncio.create_task(player.pump(out_q)))
             model, instruction = direction_models(args)[label]
             cls = OpenAIDirection if getattr(args, "provider", "gemini") == "openai" else Direction
             d = cls(label, *langs[label], model, in_q, out_q, connect=connect, instruction=instruction,
-                          is_muted=(lambda: ptt.muted) if label == "OUT" else (lambda: False),
+                          is_muted=(lambda: ptt.muted) if label == "OUT" else inbound_muted(router),
                           dump=dumps[label], emit=emit,
                           vad=VAD(gate=args.vad == "auto", threshold=args.vad_threshold, hangover_ms=args.vad_hangover),
                           on_row=save if writer else None,
                           log=elog.for_dir(label.lower()) if elog else None,
                           own_language=own_language_checker(args.in_lang, args.out_lang) if label == "IN" else None,
-                          voice_own_language=getattr(args, "voice_own_language", "off") == "on")
+                          voice_own_language=getattr(args, "voice_own_language", "off") == "on",
+                          meeting_language=(meeting_language_checker(args.in_lang, args.out_lang)
+                                            if label == "OUT" and watch is not None else None),
+                          on_mic_language=watch.decided if label == "OUT" and watch is not None else None,
+                          check=make_checker(*langs[label]) if getattr(args, "check", "on") == "on" else None,
+                          on_check=checked if writer else None)
             directions[label] = d
             tasks.append(asyncio.create_task(d.run()))
             if kind == "file":
                 tasks.append(asyncio.create_task(feed_when_connected(d, pcm, in_q)))
+        if router is not None:
+            router.set_playback(players.get("OUT"))  # the room speaker: settling waits for it
+            tasks.append(asyncio.create_task(router.run(room_q) if room_q is not None else router.run_clock()))
         if emit is None:
             if ptt.attach(loop, stop.set):
                 stack.callback(ptt.detach)
@@ -265,8 +341,12 @@ async def amain(args, dirs, connect, emit=None, commands=None) -> None:
                 print(f"  saving to {writer.md}")
             if "OUT" in dirs:
                 print(f"[PTT] outbound {ptt.state()}")
+            if router is not None:
+                room_changed(router.state, 0)
         else:
             emit("ready", **ready_fields(args, dirs))
+            if router is not None:
+                room_changed(router.state, 0)  # right after ready, then on every change
             if writer:
                 emit("saved", md=str(writer.md), srt=str(writer.srt))
             emit("talk", on=not ptt.muted)
@@ -310,6 +390,37 @@ async def amain(args, dirs, connect, emit=None, commands=None) -> None:
                 elog.close()
     if fatal_text:
         raise audio.DeviceLost(fatal_text)
+
+
+def warner(emit, elog):
+    """warn(fields): a `warn` event (JSON mode) or `[warn] text` (terminal), and a `warn` line
+    in the events log, on the direction the fields name."""
+    def warn(fields):
+        if elog:
+            elog(fields.get("dir"), "warn", **{k: v for k, v in fields.items() if k != "dir"})
+        if emit is not None:
+            emit("warn", **fields)
+        else:
+            print(f"[warn] {fields['text']}")
+    return warn
+
+
+def meet_devices_watch(args, dirs, warn, inbound_silent):
+    """The meeting-devices warning (session.MeetDevicesWatch) for a meeting-mode run with an
+    outbound direction whose languages script can tell apart; None otherwise. Room mode
+    shares one microphone by design, so it never warns there."""
+    if (getattr(args, "mode", "meeting") != "meeting" or "OUT" not in dirs
+            or meeting_language_checker(args.in_lang, args.out_lang) is None):
+        return None
+    return MeetDevicesWatch(args.out_lang, args.meet_mic, args.meet_spk, warn, inbound_silent=inbound_silent)
+
+
+def inbound_muted(router):
+    """The inbound gate: never muted in meeting mode; in room mode muted outside listening,
+    so a chunk reaches the inbound session only while the room has the microphone."""
+    if router is None:
+        return lambda: False
+    return lambda: router.state != LISTENING
 
 
 def plan_passthrough(args) -> dict:
@@ -372,7 +483,8 @@ def summary(args, dirs) -> None:
     def src(s):
         return f"file {s[1]}" if s[0] == "file" else s[2]
     models = direction_models(args)
-    print(f"kana  register={args.register}  in={models['IN'][0]}  out={models['OUT'][0]}  backend={args.backend}")
+    mode = "  mode=room (in person, half-duplex)" if args.mode == "room" else ""
+    print(f"kana  register={args.register}  in={models['IN'][0]}  out={models['OUT'][0]}  backend={args.backend}{mode}")
     if "IN" in dirs:
         print(f"  IN  {args.out_lang}->{args.in_lang}: {src(dirs['IN'][0])} -> {dirs['IN'][1][1]}")
     if "OUT" in dirs:
@@ -405,6 +517,8 @@ def main(argv=None) -> int:
         else:
             print(sd.query_devices())
         return 0
+    if args.passthrough and args.mode == "room":  # before any device is resolved or opened
+        return fatal("pass-through needs a meeting app")
     if args.passthrough:  # no key, no network: checked before the provider and key
         return main_passthrough(args, emit, fatal)
     if args.provider_error:

@@ -293,11 +293,13 @@ final class StatusController: NSObject, NSWindowDelegate {
         let langItem = NSMenuItem(title: L10n.t("Language"), action: nil, keyEquivalent: "")
         langItem.submenu = langs
         menu.addItem(langItem)
-        menu.addItem(actions.menuItem(L10n.t("Keep Meet Audio On When Not Translating"), state: prefs.passthroughWhenIdle) { [weak self] in
-            guard let self else { return }
-            self.prefs.passthroughWhenIdle.toggle()
-            self.engine.passthroughPrefChanged()
-        })
+        if !prefs.isRoom {   // In person has no meeting audio to keep on
+            menu.addItem(actions.menuItem(L10n.t("Keep Meet Audio On When Not Translating"), state: prefs.passthroughWhenIdle) { [weak self] in
+                guard let self else { return }
+                self.prefs.passthroughWhenIdle.toggle()
+                self.engine.passthroughPrefChanged()
+            })
+        }
         menu.addItem(.separator())
         let last = actions.menuItem(L10n.t("Open Last Transcript")) { [weak self] in self?.actions.openLastTranscript() }
         last.isEnabled = actions.lastTranscriptURL != nil

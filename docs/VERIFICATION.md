@@ -52,3 +52,9 @@ Both sessions connected within 0.1 s of each other, the outbound Japanese came o
 - English spoken in the room came back in English for about two minutes. In progress: do not play inbound audio that is already the listener's language.
 - The inbound voice is chosen per model turn; with gaps mostly under 5 s it stayed on one voice across speakers and re-locked once mid-turn. Open: fixed voice option.
 - 239 of 819 rows were bare acknowledgements ("Yes.", "That's right."); 27 rows were split-off sentence tails. Open: merge tails, collapse back-channel runs.
+
+## 2026-11-20 — session left open for 18.5 hours (app 0.2.0, meeting mode)
+
+**Setup.** kana 0.2.0 from the installed app, meeting mode on the BlackHole pair, started 17:00 and used for about two minutes (3 utterances, 30 transcript events, 15 input and 15 output transcription chunks), then left running until it was quit at 11:30 the next morning. Read back from the events log in aggregate; no call content was involved.
+
+**Result.** Both sessions stayed up the whole time. Gemini handed the connection over every nine minutes (`go_away`): 123 resumptions per direction, every one resumed with the latest handle; one `1006 abnormal closure` on the inbound side was retried and resumed the same way. Four device streams opened at start and none needed reopening. The voice gate kept everything out of the model while nobody spoke: 6,407 keepalive chunks in 18.5 hours and about 25,500 tokens of usage in total, so an idle session costs almost nothing. Open: whether kana should offer to stop itself after a long silence, as a courtesy rather than a cost measure.
